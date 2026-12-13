@@ -1,6 +1,7 @@
 // Steam Workshop: publish maps (and content-pack folders), and load subscribed items as content.
 // Compiled only with SPHERES_STEAM (see docs/STEAM.md); otherwise the stub below is used.
-#if SPHERES_STEAM
+// Never on mobile, even if the define leaks into those platforms' settings (Facepunch is desktop-only).
+#if SPHERES_STEAM && !UNITY_ANDROID && !UNITY_IOS
 using System;
 using System.Collections.Generic;
 using System.IO;

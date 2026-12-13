@@ -37,7 +37,7 @@ namespace Spheres.Net
     public static class NetConst
     {
         /// <summary>Bump when the wire format changes.</summary>
-        public const int Protocol = 11;
+        public const int Protocol = 12;
         public const int DefaultPort = 27015;
         public const float SnapshotRate = 30f;
     }
@@ -52,6 +52,19 @@ namespace Spheres.Net
             w = new BinaryWriter(ms, Encoding.UTF8);
             w.Write((byte)type);
         }
+
+        /// <summary>Start a new message in this writer, keeping its buffer (for messages built every tick).</summary>
+        public NetWriter Reset(Msg type)
+        {
+            w.Flush();
+            ms.SetLength(0);
+            ms.Position = 0;
+            w.Write((byte)type);
+            return this;
+        }
+
+        /// <summary>16-bit float (about 3 significant digits): for velocities and sizes the client smooths anyway.</summary>
+        public NetWriter Half(float v) { w.Write(HalfFloat.Encode(v)); return this; }
 
         public NetWriter Byte(int v) { w.Write((byte)Mathf.Clamp(v, 0, 255)); return this; }
         public NetWriter SByte(int v) { w.Write((sbyte)Mathf.Clamp(v, -128, 127)); return this; }
@@ -94,8 +107,70 @@ namespace Spheres.Net
         public string Str() => r.ReadString();
         public Vector3 Vec3() => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
         public float Unit() => r.ReadByte() / 255f;
+        public float Half() => HalfFloat.Decode(r.ReadUInt16());
+        /// <summary>A float from an untrusted peer: NaN/Infinity become 0.</summary>
+        public float FiniteFloat() { float f = r.ReadSingle(); return float.IsNaN(f) || float.IsInfinity(f) ? 0f : f; }
+        /// <summary>A vector from an untrusted peer: non-finite components become 0, magnitudes are clamped.</summary>
+        public Vector3 FiniteVec3(float limit = 100000f) =>
+            new Vector3(Mathf.Clamp(FiniteFloat(), -limit, limit), Mathf.Clamp(FiniteFloat(), -limit, limit), Mathf.Clamp(FiniteFloat(), -limit, limit));
         public Color Color() => new Color32(r.ReadByte(), r.ReadByte(), r.ReadByte(), r.ReadByte());
         public bool AtEnd => r.BaseStream.Position >= r.BaseStream.Length;
+    }
+
+    /// <summary>IEEE 754 half-precision conversion (no dependency on newer Unity APIs).</summary>
+    public static class HalfFloat
+    {
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]
+        struct Bits
+        {
+            [System.Runtime.InteropServices.FieldOffset(0)] public float F;
+            [System.Runtime.InteropServices.FieldOffset(0)] public int I;
+        }
+
+        public static ushort Encode(float value)
+        {
+            int bits = new Bits { F = value }.I;
+            int sign = (bits >> 16) & 0x8000;
+            int exp = ((bits >> 23) & 0xff) - 127 + 15;
+            int mant = bits & 0x7fffff;
+            if (((bits >> 23) & 0xff) == 0xff) return (ushort)(sign | 0x7c00 | (mant != 0 ? 0x200 : 0)); // inf / nan
+            if (exp >= 0x1f) return (ushort)(sign | 0x7bff); // clamp to the largest finite half
+            if (exp <= 0)
+            {
+                if (exp < -10) return (ushort)sign;
+                mant |= 0x800000;
+                int shift = 14 - exp;
+                int half = mant >> shift;
+                if (((mant >> (shift - 1)) & 1) != 0) half++;
+                return (ushort)(sign | half);
+            }
+            int result = sign | (exp << 10) | (mant >> 13);
+            if ((mant & 0x1000) != 0) result++; // round (may carry into the exponent, which is still correct)
+            if ((result & 0x7fff) >= 0x7c00) result = sign | 0x7bff;
+            return (ushort)result;
+        }
+
+        public static float Decode(ushort h)
+        {
+            int sign = (h & 0x8000) << 16;
+            int exp = (h >> 10) & 0x1f;
+            int mant = h & 0x3ff;
+            int bits;
+            if (exp == 0)
+            {
+                if (mant == 0) bits = sign;
+                else
+                {
+                    exp = 1;
+                    while ((mant & 0x400) == 0) { mant <<= 1; exp--; }
+                    mant &= 0x3ff;
+                    bits = sign | ((exp - 15 + 127) << 23) | (mant << 13);
+                }
+            }
+            else if (exp == 0x1f) bits = sign | 0x7f800000 | (mant << 13);
+            else bits = sign | ((exp - 15 + 127) << 23) | (mant << 13);
+            return new Bits { I = bits }.F;
+        }
     }
 
     /// <summary>Host-side input for a player controlled by a remote client.</summary>
@@ -149,6 +224,9 @@ namespace Spheres.Net
     {
         public Vector3 Velocity;
         public Vector3 Target;
+        public Transform Visual;
+        public float Radius;
+        public Color32 Tint;
 
         void Update()
         {
