@@ -70,6 +70,24 @@ namespace Spheres
         {
             art[id] = rows;
             textures.Remove(id);
+            info.Clear();
+        }
+
+        // Each card's glyph and drawback flag, worked out once (icons are drawn many times a frame).
+        struct IconInfo { public string Glyph; public bool Drawback; }
+        static readonly Dictionary<CardDefinition, IconInfo> info = new Dictionary<CardDefinition, IconInfo>();
+        static int infoGlyphCount = -1;
+
+        static IconInfo Info(CardDefinition c)
+        {
+            // Mods may add effect glyphs at any time: start over when the list changes.
+            if (EffectGlyphs.Count != infoGlyphCount || info.Count > 4096) { info.Clear(); infoGlyphCount = EffectGlyphs.Count; }
+            if (!info.TryGetValue(c, out var i))
+            {
+                i = new IconInfo { Glyph = PrimaryGlyph(c), Drawback = HasDrawback(c) };
+                info[c] = i;
+            }
+            return i;
         }
 
         public static Texture2D Glyph(string id)
@@ -113,16 +131,19 @@ namespace Spheres
         /// <summary>Draw a card's icon tile.</summary>
         public static void Draw(Rect r, CardDefinition c, float alpha)
         {
+            if (c == null) return;
+            var ii = Info(c);
+            var glyph = Glyph(ii.Glyph);
             var cc = CardDefinition.FrameColor(c); // rarity color (purple for curses)
             UIKit.Fill(r, new Color(cc.r * 0.3f, cc.g * 0.3f, cc.b * 0.3f, 0.95f * alpha));
             UIKit.Outline(r, new Color(cc.r, cc.g, cc.b, alpha), 2f);
             var old = GUI.color;
             var inner = new Rect(r.x + r.width * 0.14f, r.y + r.height * 0.14f, r.width * 0.72f, r.height * 0.72f);
             GUI.color = new Color(0f, 0f, 0f, 0.5f * alpha);
-            GUI.DrawTexture(new Rect(inner.x + 2f, inner.y + 2f, inner.width, inner.height), Glyph(PrimaryGlyph(c)));
+            GUI.DrawTexture(new Rect(inner.x + 2f, inner.y + 2f, inner.width, inner.height), glyph);
             GUI.color = Color.Lerp(cc, Color.white, 0.55f) * new Color(1f, 1f, 1f, alpha);
-            GUI.DrawTexture(inner, Glyph(PrimaryGlyph(c)));
-            if (HasDrawback(c))
+            GUI.DrawTexture(inner, glyph);
+            if (ii.Drawback)
             {
                 var corner = new Rect(r.xMax - r.width * 0.36f, r.yMax - r.height * 0.36f, r.width * 0.32f, r.height * 0.32f);
                 GUI.color = new Color(0.1f, 0.02f, 0.02f, 0.85f * alpha);

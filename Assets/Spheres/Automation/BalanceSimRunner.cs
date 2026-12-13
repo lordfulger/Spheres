@@ -267,6 +267,9 @@ namespace Spheres.Automation
             md.AppendLine("- Setup: map `" + mapId + "`, " + teamSize + "v" + teamSize + ", " + difficulty + " bots, first to " + rounds + " rounds, " +
                           startingPicks + " starting picks + 1 pick per round (everyone picks), " + (randomPolicy ? "random" : "BotBrain.ChooseCard") + " pick policy");
             md.AppendLine("- Game: Spheres " + SpheresAPI.GameVersion + ", Unity " + Application.unityVersion + ", " + cards.Count + " cards, " + totalPicks + " picks");
+            md.AppendLine("- Draws: each card slot rolls a rarity first (common " + F(100.0 * CardRegistry.CommonChance, "0") + "% / uncommon " + F(100.0 * CardRegistry.UncommonChance, "0") +
+                          "% / rare " + F(100.0 * CardRegistry.RareChance, "0") + "% / legendary " + F(100.0 * CardRegistry.LegendaryChance, "0") + "%), so rarer cards are offered less often by design. " +
+                          "Bonus keyword combos: " + (Combos.Enabled ? "on" : "off (default)") + ".");
             md.AppendLine("- Side balance: team 0 won " + teamWins[0] + ", team 1 won " + teamWins[1] + " matches");
             md.AppendLine("- Errors logged during the run: " + Log.ErrorCount + (Log.ErrorCount > 0 ? " (run the smoke test for details)" : ""));
             md.AppendLine("- A card is flagged when it was held in at least " + minSamples + " decided matches and its holders won more than 60% (STRONG) or less than 40% (WEAK). " +

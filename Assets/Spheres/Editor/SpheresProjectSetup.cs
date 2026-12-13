@@ -324,7 +324,8 @@ namespace Spheres.EditorTools
             string name = CommandLineValue("-customBuildName") ?? "Spheres";
             string ext = target == BuildTarget.StandaloneWindows64 || target == BuildTarget.StandaloneWindows ? ".exe"
                        : target == BuildTarget.StandaloneLinux64 ? ".x86_64"
-                       : target == BuildTarget.StandaloneOSX ? ".app" : "";
+                       : target == BuildTarget.StandaloneOSX ? ".app"
+                       : target == BuildTarget.Android ? ".apk" : "";
             string path = CommandLineValue("-customBuildPath");
             if (string.IsNullOrEmpty(path)) path = Path.Combine("Builds", target.ToString(), name + ext);
             else if ((Directory.Exists(path) && !path.EndsWith(".app")) || path.EndsWith("/") || path.EndsWith("\\")) path = Path.Combine(path, name + ext);
@@ -333,6 +334,7 @@ namespace Spheres.EditorTools
             string version = CommandLineValue("-buildVersion");
             if (!string.IsNullOrEmpty(version) && version != "none") PlayerSettings.bundleVersion = version;
 
+            if (target == BuildTarget.Android) ConfigureAndroid(); // IL2CPP ARM64, landscape, version code
             Debug.Log("[Spheres] CI build: " + target + " -> " + path + " (version " + PlayerSettings.bundleVersion + ")");
             Build(target, path, false);
         }
@@ -347,7 +349,7 @@ namespace Spheres.EditorTools
         }
 
         /// <summary>
-        /// Bump the version, build Windows, zip it and open a new GitHub release page. Players' games see the
+        /// Bump the version, build Windows (and Mac when its build support is installed), zip them and open a new GitHub release page. Players' games see the
         /// release and offer to update themselves (Spheres.AutoUpdater).
         /// </summary>
         [MenuItem("Spheres/Publish Update (Windows + Mac)", priority = 25)]
@@ -359,7 +361,8 @@ namespace Spheres.EditorTools
             if (!EditorUtility.DisplayDialog("Publish a Spheres update",
                     "This builds Spheres " + next + " for Windows" + (mac ? " and Mac" : "") + " (current: " + current + "), zips the builds and opens GitHub's \"new release\" page.\n\n" +
                     "On that page: drag the zip(s) into the box at the bottom, then click 'Publish release'. Everyone's game will offer the update next time it starts." +
-                    (mac ? "" : "\n\n(No Mac build: add 'Mac Build Support (Mono)' to this Unity in Unity Hub > Installs to include one.)"),
+                    (mac ? "" : "\n\n(No Mac build: add 'Mac Build Support (Mono)' to this Unity in Unity Hub > Installs to include one.)") +
+                    "\n\nAndroid: afterwards choose Spheres > Build > Android (APK) and upload the .apk to the same release.",
                     "Build " + next, "Cancel"))
                 return;
             PlayerSettings.bundleVersion = next;

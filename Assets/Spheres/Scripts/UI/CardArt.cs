@@ -15,6 +15,8 @@ namespace Spheres
 
         static readonly Dictionary<string, Entry> cache = new Dictionary<string, Entry>();
         static readonly HashSet<string> pending = new HashSet<string>();
+        // Cards whose painting threw: not retried every frame (they keep the plain rarity-colored picture).
+        static readonly HashSet<string> failed = new HashSet<string>();
         static readonly Queue<(string id, byte[] pixels, string caption)> done = new Queue<(string, byte[], string)>();
         static readonly object gate = new object();
         static int frame = -1, uploadedThisFrame;
@@ -42,7 +44,7 @@ namespace Spheres
                 caption = e.Caption;
                 return e.Tex;
             }
-            Request(c);
+            if (!failed.Contains(c.Id)) Request(c);
             return null;
         }
 
@@ -70,7 +72,7 @@ namespace Spheres
                     cap = painter.Paint(scene, bg, drawback, legendary);
                     pixels = painter.ToRGBA32BottomUp();
                 }
-                catch (System.Exception) { pixels = null; }
+                catch (System.Exception ex) { pixels = null; cap = ex.GetType().Name + ": " + ex.Message; }
                 lock (gate) done.Enqueue((id, pixels, cap));
             });
         }
@@ -87,7 +89,11 @@ namespace Spheres
                     item = done.Dequeue();
                     pending.Remove(item.id);
                 }
-                if (item.pixels == null) continue;
+                if (item.pixels == null)
+                {
+                    if (failed.Add(item.id)) Debug.LogWarning("[Spheres] Card art for " + item.id + " failed: " + item.caption);
+                    continue;
+                }
                 uploadedThisFrame++;
                 var tex = new Texture2D(Width, Height, TextureFormat.RGBA32, false)
                 {

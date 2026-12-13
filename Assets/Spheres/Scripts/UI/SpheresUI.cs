@@ -27,6 +27,8 @@ namespace Spheres
         NetSession Net => gm.Net;
 
         int lastCountdown = -1;
+        bool wasPaused;
+        int pauseOpenedFrame = -1;
         GameState lastState;
 
         /// <summary>Countdown beeps and the FIGHT stinger (runs on every machine, not mirrored).</summary>
@@ -47,6 +49,8 @@ namespace Spheres
         {
             if (gm == null) return;
             Announce();
+            if (gm.Paused && !wasPaused) pauseOpenedFrame = Time.frameCount;
+            wasPaused = gm.Paused;
             if (gm.State != GameState.CharacterEditor && preview != null)
             {
                 Destroy(preview.gameObject);
@@ -103,7 +107,8 @@ namespace Spheres
 
             // Mod overlays draw in raw pixel coordinates.
             GUI.matrix = Matrix4x4.identity;
-            foreach (var d in SpheresAPI.GuiDrawers.ToArray())
+            if (SpheresAPI.GuiDrawers.Count == 0) return;
+            foreach (var d in SpheresAPI.GuiDrawers.ToArray()) // copy: a drawer may remove itself
             {
                 try { d(); }
                 catch (Exception e) { Debug.LogException(e); }
@@ -112,19 +117,29 @@ namespace Spheres
 
         // ------------------------------------------------------------------ main menu
 
+        static readonly string[] TitleLetters = { "S", "P", "H", "E", "R", "E", "S" };
+        static GUIStyle titleStyle;
+        static float[] titleWidths;
+        Vector2 menuScroll;
+
         void DrawMainMenu()
         {
             var s = UIKit.Size;
             AutoUpdater.DrawBanner(new Rect(s.x - 520f, 20f, 500f, 80f));
             UIKit.Fill(new Rect(0f, 0f, 460f, s.y), new Color(0.05f, 0.06f, 0.09f, 0.82f));
             // Animated title: each letter bobs and cycles through the team colors.
-            var title = new GUIStyle(UIKit.Huge) { alignment = TextAnchor.MiddleLeft, fontSize = 78 };
-            float tx = 50f, now = Time.unscaledTime;
-            const string word = "SPHERES";
-            for (int i = 0; i < word.Length; i++)
+            if (titleStyle == null)
             {
-                string ch = word[i].ToString();
-                float lw = title.CalcSize(new GUIContent(ch)).x;
+                titleStyle = new GUIStyle(UIKit.Huge) { alignment = TextAnchor.MiddleLeft, fontSize = 78 };
+                titleWidths = new float[TitleLetters.Length];
+                for (int i = 0; i < TitleLetters.Length; i++) titleWidths[i] = titleStyle.CalcSize(new GUIContent(TitleLetters[i])).x;
+            }
+            var title = titleStyle;
+            float tx = 50f, now = Time.unscaledTime;
+            for (int i = 0; i < TitleLetters.Length; i++)
+            {
+                string ch = TitleLetters[i];
+                float lw = titleWidths[i];
                 float bob = Mathf.Sin(now * 2.2f + i * 0.7f) * 6f;
                 var col = Color.Lerp(Color.white, Teams.GetColor((i + Mathf.FloorToInt(now * 0.6f)) % Teams.Max), 0.35f + 0.25f * Mathf.Sin(now * 1.5f + i));
                 UIKit.Shadowed(new Rect(tx, 90f + bob, lw + 10f, 110f), ch, title, col);
@@ -132,46 +147,59 @@ namespace Spheres
             }
             UIKit.Text(new Rect(54f, 190f, 380f, 24f), "Fight. Pick cards. Get weird.", UIKit.Label, UIKit.Muted);
 
-            float y = 260f;
-            const float w = 340f, h = 40f, gap = 8f;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Play")) { setupError = null; gm.GoToMenu(GameState.Setup); }
+            const float w = 340f, h = 40f, gap = 8f, top = 260f;
+            // The buttons scroll when they don't fit (big interface scale, small screens, mod buttons).
+            int buttonCount = 10 + SpheresAPI.MenuButtons.Count;
+            float listH = buttonCount * (h + gap), listBottom = s.y - 140f;
+            bool scrollMenu = top + listH > listBottom;
+            float bx = 50f, y = top;
+            if (scrollMenu)
+            {
+                menuScroll = UIKit.ScrollView(new Rect(40f, top, w + 40f, listBottom - top), menuScroll, new Rect(0f, 0f, w + 20f, listH));
+                bx = 10f;
+                y = 0f;
+            }
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Play")) { setupError = null; gm.GoToMenu(GameState.Setup); }
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Quick Match vs Bot"))
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Quick Match vs Bot"))
             {
                 QuickPreset(1, 1);
                 gm.StartMatch();
             }
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Online")) { Net.LastError = ""; gm.GoToMenu(GameState.Online); }
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Online")) { Net.LastError = ""; gm.GoToMenu(GameState.Online); }
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), Profile.Current.trainingDone ? "Training" : "Training  <color=#ffd75e>(new!)</color>")) gm.StartTraining();
+            if (UIKit.Btn(new Rect(bx, y, w, h), Profile.Current.trainingDone ? "Training" : "Training  <color=#ffd75e>(new!)</color>")) gm.StartTraining();
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Map Editor")) gm.OpenEditor();
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Map Editor")) gm.OpenEditor();
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Card Library")) gm.GoToMenu(GameState.CardLibrary);
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Card Library")) gm.GoToMenu(GameState.CardLibrary);
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Options")) gm.GoToMenu(GameState.Options);
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Options")) gm.GoToMenu(GameState.Options);
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Character")) gm.GoToMenu(GameState.CharacterEditor);
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Character")) gm.GoToMenu(GameState.CharacterEditor);
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Profile & Achievements")) gm.GoToMenu(GameState.ProfileScreen);
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Profile & Achievements")) gm.GoToMenu(GameState.ProfileScreen);
             y += h + gap;
-            if (UIKit.Btn(new Rect(50f, y, w, h), "Mods (" + (SpheresAPI.Mods.Count + ContentLoader.Sources.Count) + ")")) gm.GoToMenu(GameState.Mods);
+            if (UIKit.Btn(new Rect(bx, y, w, h), "Mods (" + (SpheresAPI.Mods.Count + ContentLoader.Sources.Count) + ")")) gm.GoToMenu(GameState.Mods);
             y += h + gap;
-            foreach (var (label, action) in SpheresAPI.MenuButtons.ToArray())
+            var modButtons = SpheresAPI.MenuButtons;
+            for (int i = 0; i < modButtons.Count; i++)
             {
-                if (UIKit.Btn(new Rect(50f, y, w, 40f), label, true))
+                var (label, action) = modButtons[i];
+                if (UIKit.Btn(new Rect(bx, y, w, h), label, true))
                 {
                     try { action(); }
                     catch (Exception e) { Debug.LogException(e); }
                 }
-                y += 40f + 8f;
+                y += h + gap;
             }
+            if (scrollMenu) GUI.EndScrollView();
             DrawAccountBadge(new Rect(s.x - 340f, s.y - 70f, 320f, 50f));
             DrawDailyCard(new Rect(s.x - 340f, s.y - 290f, 320f, 210f));
             if (UIKit.Btn(new Rect(50f, s.y - 90f, w, 44f), "Quit")) Application.Quit();
-            UIKit.Text(new Rect(54f, s.y - 130f, 380f, 20f), "Gamepad: stick/d-pad to move, A select, B back", UIKit.Small, UIKit.Muted);
-            UIKit.Text(new Rect(54f, s.y - 36f, 380f, 20f), "v" + SpheresAPI.GameVersion + (ContentLoader.BepInExLoaded ? "  -  BepInEx active" : ""), UIKit.Small, UIKit.Muted);
+            UIKit.Text(new Rect(54f, s.y - 130f, 380f, 20f), TouchControls.Active ? "Tap to choose, drag lists to scroll, Back to go back" : "Gamepad: stick/d-pad to move, A select, B back", UIKit.Small, UIKit.Muted);
+            UIKit.Text(new Rect(54f, s.y - 36f, 380f, 20f), "v" + Application.version + (ContentLoader.BepInExLoaded ? "  -  BepInEx active" : ""), UIKit.Small, UIKit.Muted);
         }
 
         // ---------------------------------------------------------------- daily challenge
@@ -398,9 +426,9 @@ namespace Spheres
             var right = new Rect(left.xMax + 20f, left.y, W - colW - 60f, left.height);
             UIKit.Fill(right, UIKit.Panel);
             var rview = new Rect(right.x + 8f, right.y + 8f, right.width - 16f, right.height - 16f);
-            var rcontent = new Rect(0f, 0f, rview.width - 20f, 1260f);
+            var rcontent = new Rect(0f, 0f, rview.width - 20f, Mathf.Max(rview.height, rulesHeight));
             rulesScroll = UIKit.ScrollView(rview, rulesScroll, rcontent);
-            DrawRules(rcontent.width);
+            rulesHeight = DrawRules(rcontent.width) + 12f; // rows depend on the mode: size the scroll area to them
             GUI.EndScrollView();
 
             // ---- Online status
@@ -454,7 +482,28 @@ namespace Spheres
             return best;
         }
 
-        void DrawRules(float w)
+        float rulesHeight = 1260f, modsHeight = 1400f;
+        string[] mapNames;
+        int mapNamesFrame = -1;
+        static readonly WeatherKind[] weathers = (WeatherKind[])Enum.GetValues(typeof(WeatherKind));
+        static readonly TimeOfDay[] times = (TimeOfDay[])Enum.GetValues(typeof(TimeOfDay));
+        static string[] weatherNames, timeNames, modeNames;
+        static readonly GameMode[] modeList = { GameMode.Elimination, GameMode.Deathmatch, GameMode.KingOfTheHill, GameMode.CardRush, GameMode.SphereBall, GameMode.HoldTheOrb, GameMode.Infection, GameMode.Boss };
+
+        /// <summary>Card count shown in Match Setup (worked out once a frame: hundreds of cards).</summary>
+        int enabledCardsFrame = -1, enabledCards;
+
+        int EnabledCardCount(MatchSettings st)
+        {
+            if (enabledCardsFrame == Time.frameCount) return enabledCards;
+            enabledCardsFrame = Time.frameCount;
+            enabledCards = 0;
+            foreach (var c in CardRegistry.All) if (CardRegistry.IsEnabled(c, st)) enabledCards++;
+            return enabledCards;
+        }
+
+        /// <summary>Returns the height used.</summary>
+        float DrawRules(float w)
         {
             var st = gm.Settings;
             float y = 0f;
@@ -467,8 +516,8 @@ namespace Spheres
             Rect Row(float rowH = 36f) { var r = new Rect(4f, y, w - 8f, rowH); y += rowH + 4f; return r; }
 
             Section("Match");
-            GameMode[] modeList = { GameMode.Elimination, GameMode.Deathmatch, GameMode.KingOfTheHill, GameMode.CardRush, GameMode.SphereBall, GameMode.HoldTheOrb, GameMode.Infection, GameMode.Boss };
-            string[] modes = modeList.Select(GameManager.ModeName).ToArray();
+            if (modeNames == null) modeNames = modeList.Select(GameManager.ModeName).ToArray();
+            var modes = modeNames;
             int modeIdx = Mathf.Max(0, System.Array.IndexOf(modeList, st.mode));
             st.mode = modeList[UIKit.Cycle(Row(), "Mode", modeIdx, modes)];
             UIKit.Text(Row(24f), GameManager.ModeDescription(st.mode), UIKit.Small, UIKit.Muted);
@@ -494,15 +543,25 @@ namespace Spheres
             st.pickTimer = UIKit.Stepper(Row(), "Pick timer", st.pickTimer, 5f, 0f, 120f, "0", "s", "Off");
             st.pickRule = (PickRule)UIKit.Cycle(Row(), "Who picks", (int)st.pickRule, pickRuleNames);
             st.rerollBetweenPicks = UIKit.CheckRow(Row(), "New hand for each pick", st.rerollBetweenPicks);
-            int enabled = CardRegistry.All.Count(c => CardRegistry.IsEnabled(c, st));
+            int enabled = EnabledCardCount(st);
             var libRow = Row();
             UIKit.Text(libRow, "Cards enabled: " + enabled + " / " + CardRegistry.All.Count, UIKit.Label, Color.white);
             if (UIKit.Btn(new Rect(libRow.xMax - 220f, libRow.y + 2f, 220f, libRow.height - 4f), "Card Library", true)) gm.GoToMenu(GameState.CardLibrary);
 
             Section("Map");
             var maps = MapRegistry.All;
-            int mi = Mathf.Max(0, maps.ToList().FindIndex(m => m.Id == st.mapId));
-            string[] mapNames = maps.Select(m => m.Data.name + (m.Source != "Spheres" && !MapRegistry.IsRandom(m.Id) ? " (" + m.Source + ")" : "")).ToArray();
+            int mi = 0;
+            for (int i = 0; i < maps.Count; i++) if (maps[i].Id == st.mapId) { mi = i; break; }
+            if (mapNamesFrame != Time.frameCount || mapNames == null || mapNames.Length != maps.Count)
+            {
+                mapNamesFrame = Time.frameCount;
+                mapNames = new string[maps.Count];
+                for (int i = 0; i < maps.Count; i++)
+                {
+                    var m = maps[i];
+                    mapNames[i] = m.Data.name + (m.Source != "Spheres" && !MapRegistry.IsRandom(m.Id) ? " (" + m.Source + ")" : "");
+                }
+            }
             if (mapNames.Length > 0)
             {
                 int newMi = UIKit.Cycle(Row(), "Map", mi, mapNames);
@@ -528,10 +587,9 @@ namespace Spheres
             st.mapRotation = (MapRotation)UIKit.Cycle(Row(), "Between rounds", (int)st.mapRotation, rotationNames);
 
             Section("Atmosphere");
-            var weathers = (WeatherKind[])System.Enum.GetValues(typeof(WeatherKind));
-            st.weather = weathers[UIKit.Cycle(Row(), "Weather", System.Array.IndexOf(weathers, st.weather), weathers.Select(Weather.Name).ToArray())];
-            var times = (TimeOfDay[])System.Enum.GetValues(typeof(TimeOfDay));
-            st.timeOfDay = times[UIKit.Cycle(Row(), "Time of day", System.Array.IndexOf(times, st.timeOfDay), times.Select(Weather.Name).ToArray())];
+            if (weatherNames == null) { weatherNames = weathers.Select(Weather.Name).ToArray(); timeNames = times.Select(Weather.Name).ToArray(); }
+            st.weather = weathers[UIKit.Cycle(Row(), "Weather", Mathf.Max(0, Array.IndexOf(weathers, st.weather)), weatherNames)];
+            st.timeOfDay = times[UIKit.Cycle(Row(), "Time of day", Mathf.Max(0, Array.IndexOf(times, st.timeOfDay)), timeNames)];
 
             Section("Borders & Falling");
             st.damagingBorders = UIKit.CheckRow(Row(), "Damaging borders", st.damagingBorders);
@@ -553,6 +611,7 @@ namespace Spheres
             st.volume = vol / 100f;
             Sfx.Volume = st.volume;
             st.musicVolume = UIKit.Stepper(Row(), "Music volume", st.musicVolume * 100f, 10f, 0f, 100f, "0", "%") / 100f;
+            return y;
         }
 
         // ------------------------------------------------------------------ card library
@@ -564,22 +623,37 @@ namespace Spheres
             var panel = new Rect(20f, 20f, s.x - 40f, s.y - 40f);
             UIKit.Fill(panel, UIKit.Bg);
             var everything = CardRegistry.All;
-            int enabled = everything.Count(c => CardRegistry.IsEnabled(c, st));
-            var all = everything.Where(c =>
-                (libraryFilter == 0 || (libraryFilter == 1) != c.Tags.Contains("generated")) &&
-                (rarityFilter < 0 || (int)c.Rarity == rarityFilter)).ToList();
+            int enabled = EnabledCardCount(st);
+            // Filtered list: rebuilt once a frame (OnGUI runs several times a frame and there can be hundreds of cards).
+            if (libraryFrame != Time.frameCount)
+            {
+                libraryFrame = Time.frameCount;
+                libraryShown.Clear();
+                foreach (var c in everything)
+                    if ((libraryFilter == 0 || (libraryFilter == 1) != c.Tags.Contains("generated")) && (rarityFilter < 0 || (int)c.Rarity == rarityFilter))
+                        libraryShown.Add(c);
+            }
+            var all = libraryShown;
             UIKit.Text(new Rect(panel.x + 24f, panel.y + 14f, 600f, 40f), "Card Library  (" + enabled + " / " + everything.Count + " enabled)", UIKit.Header, Color.white);
             UIKit.Text(new Rect(panel.x + 24f, panel.y + 50f, 520f, 24f), "Click a card to enable or disable it. Buttons apply to the cards shown.", UIKit.Small, UIKit.Muted);
 
             string[] filters = { "All cards", "Hand-made", "Generated" };
-            if (UIKit.Btn(new Rect(panel.x + 560f, panel.y + 44f, 150f, 32f), filters[libraryFilter], true)) { libraryFilter = (libraryFilter + 1) % 3; cardsScroll = Vector2.zero; }
+            if (UIKit.Btn(new Rect(panel.x + 560f, panel.y + 44f, 150f, 32f), filters[libraryFilter], true)) { libraryFilter = (libraryFilter + 1) % 3; cardsScroll = Vector2.zero; libraryFrame = -1; }
             string rarityLabel = rarityFilter < 0 ? "Any rarity" : ((Rarity)rarityFilter).ToString();
-            if (UIKit.Btn(new Rect(panel.x + 720f, panel.y + 44f, 150f, 32f), rarityLabel, true)) { rarityFilter = rarityFilter >= 3 ? -1 : rarityFilter + 1; cardsScroll = Vector2.zero; }
+            if (UIKit.Btn(new Rect(panel.x + 720f, panel.y + 44f, 150f, 32f), rarityLabel, true)) { rarityFilter = rarityFilter >= 3 ? -1 : rarityFilter + 1; cardsScroll = Vector2.zero; libraryFrame = -1; }
 
             if (UIKit.Btn(new Rect(panel.xMax - 420f, panel.y + 16f, 190f, 38f), "Enable shown", true))
-                st.disabledCards.RemoveAll(id => all.Any(c => c.Id == id));
+            {
+                var shownIds = new System.Collections.Generic.HashSet<string>();
+                foreach (var c in all) shownIds.Add(c.Id);
+                st.disabledCards.RemoveAll(shownIds.Contains);
+                enabledCardsFrame = -1;
+            }
             if (UIKit.Btn(new Rect(panel.xMax - 220f, panel.y + 16f, 190f, 38f), "Disable shown", true))
+            {
                 foreach (var c in all) if (!st.disabledCards.Contains(c.Id)) st.disabledCards.Add(c.Id);
+                enabledCardsFrame = -1;
+            }
 
             const float cw = 190f, ch = 280f, gap = 16f;
             var view = new Rect(panel.x + 16f, panel.y + 84f, panel.width - 32f, panel.height - 160f);
@@ -590,10 +664,16 @@ namespace Spheres
             // Only draw rows that are on screen (there can be hundreds of cards).
             int firstRow = Mathf.Max(0, Mathf.FloorToInt((cardsScroll.y - 10f) / (ch + gap)) - 1);
             int lastRow = Mathf.CeilToInt((cardsScroll.y + view.height) / (ch + gap)) + 1;
-            for (int i = firstRow * perRow; i < all.Count && i < (lastRow + 1) * perRow; i++)
+            for (int i = 0; i < all.Count; i++)
             {
                 var c = all[i];
                 var r = new Rect(10f + (i % perRow) * (cw + gap), 10f + (i / perRow) * (ch + gap), cw, ch);
+                if (i < firstRow * perRow || i >= (lastRow + 1) * perRow)
+                {
+                    // Off screen: still a gamepad stop (so focus order stays put), focusing one scrolls it into view.
+                    UIKit.NavFocus(r);
+                    continue;
+                }
                 bool on = CardRegistry.IsEnabled(c, st);
                 UIKit.DrawCard(r, c, false, on ? 1f : 0.35f);
                 if (!on) UIKit.Shadowed(new Rect(r.x, r.center.y - 15f, r.width, 30f), "DISABLED", UIKit.HeaderCenter, UIKit.Bad);
@@ -601,6 +681,7 @@ namespace Spheres
                 {
                     if (on) st.disabledCards.Add(c.Id);
                     else st.disabledCards.Remove(c.Id);
+                    enabledCardsFrame = -1;
                     Sfx.Play("ui", 0.4f, 0f);
                 }
             }
@@ -623,6 +704,11 @@ namespace Spheres
         float friendsRefresh;
         System.Collections.Generic.List<SteamIntegration.FriendEntry> friendsCache = new System.Collections.Generic.List<SteamIntegration.FriendEntry>();
 
+        float modsInfoAt = -10f;
+        string modsPluginPath;
+        readonly System.Collections.Generic.List<string> modsSourceLines = new System.Collections.Generic.List<string>();
+        readonly System.Collections.Generic.List<string> modsFolderLines = new System.Collections.Generic.List<string>();
+
         void DrawMods()
         {
             var s = UIKit.Size;
@@ -631,7 +717,7 @@ namespace Spheres
             UIKit.Text(new Rect(panel.x + 24f, panel.y + 14f, 600f, 40f), "Mods", UIKit.Header, Color.white);
 
             var view = new Rect(panel.x + 16f, panel.y + 64f, panel.width - 32f, panel.height - 140f);
-            var content = new Rect(0f, 0f, view.width - 20f, 1400f);
+            var content = new Rect(0f, 0f, view.width - 20f, Mathf.Max(view.height, modsHeight));
             modsScroll = UIKit.ScrollView(view, modsScroll, content);
             float y = 0f, w = content.width;
 
@@ -654,7 +740,8 @@ namespace Spheres
             string bep = ContentLoader.BepInExLoaded ? "<color=#7dff8a>BepInEx is loaded.</color>" : "<color=#ffb070>BepInEx is not loaded</color> - code mods (DLLs) need BepInEx 5. Data mods (JSON) still work.";
             UIKit.Text(new Rect(0f, y, w, 26f), bep, UIKit.Label, Color.white);
             y += 30f;
-            var plugins = ContentLoader.BepInExPluginPath;
+            if (modsPluginPath == null || Time.unscaledTime - modsInfoAt > 1f) modsPluginPath = ContentLoader.BepInExPluginPath ?? "";
+            var plugins = modsPluginPath.Length > 0 ? modsPluginPath : null;
             UIKit.Text(new Rect(0f, y, w, 22f), "Plugin folder: " + (plugins ?? "(none)"), UIKit.Small, UIKit.Muted);
             y += 34f;
 
@@ -699,26 +786,32 @@ namespace Spheres
             }
             y += 14f;
 
+            // Summaries (and the folder checks, which touch the disk) refresh once a second, not every OnGUI pass.
+            if (Time.unscaledTime - modsInfoAt > 1f || Time.unscaledTime < modsInfoAt)
+            {
+                modsInfoAt = Time.unscaledTime;
+                modsSourceLines.Clear();
+                foreach (var g in CardRegistry.All.GroupBy(c => c.Source)) modsSourceLines.Add(g.Key + ": " + g.Count() + " cards");
+                foreach (var g in MapRegistry.All.GroupBy(m => m.Source)) modsSourceLines.Add(g.Key + ": " + g.Count() + " maps");
+                modsFolderLines.Clear();
+                foreach (var f in ContentLoader.Folders.Distinct()) modsFolderLines.Add(f + (System.IO.Directory.Exists(f) ? "" : "  (missing)"));
+            }
             UIKit.Text(new Rect(0f, y, w, 30f), "Content by source", UIKit.Header, UIKit.Accent);
             y += 34f;
-            foreach (var g in CardRegistry.All.GroupBy(c => c.Source))
+            foreach (var line in modsSourceLines)
             {
-                UIKit.Text(new Rect(10f, y, w, 22f), g.Key + ": " + g.Count() + " cards", UIKit.Small, Color.white);
-                y += 22f;
-            }
-            foreach (var g in MapRegistry.All.GroupBy(m => m.Source))
-            {
-                UIKit.Text(new Rect(10f, y, w, 22f), g.Key + ": " + g.Count() + " maps", UIKit.Small, Color.white);
+                UIKit.Text(new Rect(10f, y, w, 22f), line, UIKit.Small, Color.white);
                 y += 22f;
             }
             y += 14f;
             UIKit.Text(new Rect(0f, y, w, 30f), "Folders scanned", UIKit.Header, UIKit.Accent);
             y += 34f;
-            foreach (var f in ContentLoader.Folders.Distinct())
+            foreach (var line in modsFolderLines)
             {
-                UIKit.Text(new Rect(10f, y, w, 22f), f + (System.IO.Directory.Exists(f) ? "" : "  (missing)"), UIKit.Small, UIKit.Muted);
+                UIKit.Text(new Rect(10f, y, w, 22f), line, UIKit.Small, UIKit.Muted);
                 y += 22f;
             }
+            modsHeight = y + 12f;
             GUI.EndScrollView();
 
             float by = panel.yMax - 64f;
@@ -727,6 +820,8 @@ namespace Spheres
             {
                 ContentLoader.LoadAll();
                 MapRegistry.RefreshUserMaps();
+                modsInfoAt = -10f;
+                libraryFrame = enabledCardsFrame = -1;
             }
             if (UIKit.Btn(new Rect(panel.x + 500f, by, 280f, 46f), "Open content folder"))
                 FolderOpener.Open(ContentLoader.UserContentFolder);
@@ -1000,19 +1095,23 @@ namespace Spheres
             }
 
             // Preview what you see (including locked items you're trying on); rebuild only when it changes.
-            var shownLook = look.Clone();
-            if (tryHat != null) shownLook.hat = tryHat;
-            if (tryTrail >= 0) shownLook.trail = tryTrail;
-            if (tryPose >= 0) shownLook.pose = tryPose;
-            bool style = charTab == 4;
-            preview.Pose = style ? shownLook.pose : -1;
-            string key = shownLook.Encode() + "|" + previewTeam;
-            if (key != builtPreview)
+            // Checked once a frame (on repaint) or right after an edit, not on every OnGUI pass.
+            if (changed || Event.current.type == EventType.Repaint)
             {
-                builtPreview = key;
-                preview.Rebuild(shownLook);
+                var shownLook = look.Clone();
+                if (tryHat != null) shownLook.hat = tryHat;
+                if (tryTrail >= 0) shownLook.trail = tryTrail;
+                if (tryPose >= 0) shownLook.pose = tryPose;
+                bool style = charTab == 4;
+                preview.Pose = style ? shownLook.pose : -1;
+                string key = shownLook.Encode() + "|" + previewTeam;
+                if (key != builtPreview)
+                {
+                    builtPreview = key;
+                    preview.Rebuild(shownLook);
+                }
+                preview.SetTrail(style ? shownLook.trail : 0);
             }
-            preview.SetTrail(style ? shownLook.trail : 0);
 
             if (UIKit.Btn(new Rect(panel.x + 20f, panel.yMax - 64f, 200f, 46f), "Back") || UIKit.BackPressed())
             {
@@ -1072,10 +1171,10 @@ namespace Spheres
             var hatView = new Rect(hx + 4f, y + 48f, hw - 8f, H - 160f - 56f);
             profileHatScroll = UIKit.ScrollView(hatView, profileHatScroll, new Rect(0f, 0f, hatView.width - 20f, Hats.All.Count * 36f));
             float hy = 0f;
+            var activeLook = pr.Look(-1);
             foreach (var hat in Hats.All)
             {
                 bool unlocked = Hats.Unlocked(hat.Id);
-                var activeLook = pr.Look(-1);
                 bool on = activeLook.hat == hat.Id;
                 var unlockBy = Achievements.All.FirstOrDefault(a => a.Hat == hat.Id);
                 string label = unlocked ? hat.Name : "<color=#777c8f>" + hat.Name + "  (" + unlockBy?.Title + ")</color>";
@@ -1116,7 +1215,8 @@ namespace Spheres
         // ------------------------------------------------------------------ online
 
         string portText, joinPortText;
-        int libraryFilter, rarityFilter = -1;
+        int libraryFilter, rarityFilter = -1, libraryFrame = -1;
+        readonly System.Collections.Generic.List<CardDefinition> libraryShown = new System.Collections.Generic.List<CardDefinition>();
 
         void DrawOnline()
         {
@@ -1315,7 +1415,9 @@ namespace Spheres
             st.invertY = UIKit.CheckRow(new Rect(r.x + 20f, y, w - 40f, 36f), "Invert Y", st.invertY);
             if (UIKit.Btn(new Rect(r.x, r.yMax + 10f, w, 34f), "Report a bug (F8): saves a screenshot + log", true)) BugReport.Capture();
             y += 56f;
-            if (UIKit.Btn(new Rect(r.x + 40f, y, w - 80f, 46f), "Resume") || UIKit.BackPressed()) { gm.SaveSettings(); gm.SetPaused(false); }
+            // Back resumes, but not on the frame the pause opened (a key bound to both would pause and resume at once).
+            bool back = UIKit.BackPressed() && Time.frameCount > pauseOpenedFrame + 1;
+            if (UIKit.Btn(new Rect(r.x + 40f, y, w - 80f, 46f), "Resume") || back) { gm.SaveSettings(); gm.SetPaused(false); }
             y += 56f;
             if (UIKit.Btn(new Rect(r.x + 40f, y, w - 80f, 46f), "Options")) gm.ShowOptionsOverlay = true;
             y += 56f;

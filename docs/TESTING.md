@@ -153,7 +153,7 @@ Add any of these after the command (editor or built game).
 | Option | Default | Meaning |
 |---|---|---|
 | `-smokeSeconds 60` | 60 | Simulated seconds per map. |
-| `-smokeModeSeconds 40` | 40 | Simulated seconds per extra game mode (Deathmatch, King of the Hill, Card Rush). |
+| `-smokeModeSeconds 40` | 40 | Simulated seconds per extra game mode (every mode except Elimination, which the map runs cover, and Practice). |
 | `-smokeBots 4` | 4 | Bots per match, split over two teams. |
 | `-smokeMaps a,b` | all | Only these map ids, e.g. `builtin:garden,builtin:spire`. |
 | `-smokeSkip x,y` | none | Skip sections: `menus`, `editor`, `training`, `pause`, `maps`, `modes`. |

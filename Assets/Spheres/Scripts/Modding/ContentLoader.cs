@@ -111,8 +111,11 @@ namespace Spheres
             }
         }
 
+        static bool? bepInExLoaded;
+
+        /// <summary>True when BepInEx is running (it loads before the game, so the answer is worked out once; the menus ask every frame).</summary>
         public static bool BepInExLoaded =>
-            AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "BepInEx");
+            bepInExLoaded ?? (bepInExLoaded = AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "BepInEx")).Value;
 
         public static IEnumerable<string> Folders
         {
