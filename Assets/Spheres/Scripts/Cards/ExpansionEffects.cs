@@ -355,6 +355,7 @@ namespace Spheres
                 Destroy(gameObject);
                 return;
             }
+            if (!Owner.IsAlive) return; // turrets go quiet while their owner is dead
             cooldown -= dt;
             if (cooldown > 0f) return;
             Vector3 muzzle = transform.position + Vector3.up * 0.8f;

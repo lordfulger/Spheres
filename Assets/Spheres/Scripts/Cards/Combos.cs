@@ -217,7 +217,7 @@ namespace Spheres
         {
             if (hooked) return;
             hooked = true;
-            GameEvents.CardPicked += (p, c) => Refresh(p, true);
+            GameEvents.CardPicked += (p, c) => Refresh(p, !Spheres.Net.NetSession.ApplyingSync); // no banners when a full sync re-applies cards
             GameEvents.PlayerSpawned += p => Refresh(p, false);
         }
     }
