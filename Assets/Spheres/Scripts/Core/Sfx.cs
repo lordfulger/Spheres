@@ -91,10 +91,24 @@ namespace Spheres
             if (cams <= 1) pan = Mathf.Clamp(local.x / (dist + 4f), -0.75f, 0.75f);
         }
 
+        /// <summary>At most this many copies of one sound start in the same frame (a shotgun volley hitting
+        /// a wall used to stack a dozen identical one-shots into one clipping, deafening hit).</summary>
+        const int MaxSameSoundPerFrame = 3;
+        static readonly Dictionary<string, (int frame, int count)> playedThisFrame = new Dictionary<string, (int, int)>();
+
         static void PlayLocal(string id, float volume, float pitchVariance, float pan)
         {
-            if (pool == null || Volume <= 0f || volume <= 0.001f) return;
+            if (pool == null || Volume <= 0f || volume <= 0.001f || id == null) return;
             if (!clips.TryGetValue(id, out var clip) || clip == null) return;
+            int frame = Time.frameCount;
+            if (playedThisFrame.TryGetValue(id, out var played) && played.frame == frame)
+            {
+                if (played.count >= MaxSameSoundPerFrame) return;
+                // Later copies in the same frame are quieter so stacked sounds don't clip.
+                volume *= 0.6f;
+                playedThisFrame[id] = (frame, played.count + 1);
+            }
+            else playedThisFrame[id] = (frame, 1);
             var s = pool[next];
             next = (next + 1) % pool.Length;
             s.pitch = 1f + UnityEngine.Random.Range(-pitchVariance, pitchVariance);

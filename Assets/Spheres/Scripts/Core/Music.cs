@@ -67,6 +67,24 @@ namespace Spheres
             if (def != null) entries.Add(new Entry { Name = def.Name, Mood = def.Mood, Def = def });
         }
 
+        /// <summary>
+        /// Reset statics when "Enter Play Mode Options" skips domain reload: entries hold clips destroyed with
+        /// the last session (and duplicate custom tracks on reload), and a song that was rendering when play
+        /// stopped would stay flagged as queued forever. The worker thread itself is reused.
+        /// </summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics()
+        {
+            lock (gate)
+            {
+                renderQueue.Clear();
+                finished.Clear();
+            }
+            entries.Clear();
+            NowPlaying = null;
+            Instance = null;
+        }
+
         void Awake()
         {
             Instance = this;
@@ -212,7 +230,13 @@ namespace Spheres
             var m = MoodFor(state);
 
             // A new song when the part of the game changes, every new round of a match, or after two loops.
-            int rounds = gm.InMatch ? gm.TeamScores.Sum() : -1;
+            int rounds = -1;
+            if (gm.InMatch)
+            {
+                rounds = 0;
+                var scores = gm.TeamScores;
+                for (int i = 0; i < scores.Length; i++) rounds += scores[i];
+            }
             bool newRound = false;
             if (m == MusicMood.Battle && state == GameState.RoundIntro)
             {

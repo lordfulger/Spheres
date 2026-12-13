@@ -8,7 +8,11 @@ BoxMirror4 / Spawn calls exactly like MapData.cs does, and checks:
              spawns not standing on a solid non-hazard block, spawns without two empty
              cells of headroom, teams 0-3 without a spawn, unregistered / duplicate ids
   warnings - overlapping blocks, spawns on bouncy or breakable blocks, fewer than
-             4 neutral (team -1) spawns, spawns very close to the side walls
+             4 neutral (team -1) spawns, spawns very close to the side walls, spawns that
+             can't reach / be reached from the others (same walk/jump/bounce rules as
+             MapGenerator.Validate; moving platforms and elevators count as bridges between
+             their end positions, doors as open), teams 0-3 with unequal spawn counts or
+             spawns at clearly different distances from the arena center
 
 Usage: python3 Tools/validate_maps.py [path/to/BuiltInMaps.cs] [-v]
 Exits 1 if any map has errors.
@@ -333,6 +337,157 @@ def parse(path):
     return maps, registered, parse_errors
 
 
+# --- reachability (mirrors MapGenerator.CanMove / Unreachable) -------------------------
+JUMP_REACH = 6
+
+
+class Grid:
+    def __init__(self, mp):
+        self.sx, self.sy, self.sz = mp.sx, mp.sy, mp.sz
+        self.cells = [None] * (self.sx * self.sy * self.sz)
+        for b in mp.blocks:  # later blocks win, like MapData.BlockAt
+            self.fill(b.x, b.y, b.z, b.w, b.h, b.d, b.type)
+        # Static parts of moving pieces that you can't walk through (non-moving kinds' bodies).
+        self.links = {}
+
+    def idx(self, x, y, z):
+        return (y * self.sz + z) * self.sx + x
+
+    def inside(self, x, y, z):
+        return 0 <= x < self.sx and 0 <= y < self.sy and 0 <= z < self.sz
+
+    def fill(self, x, y, z, w, h, d, t):
+        for yy in range(max(0, y), min(self.sy, y + h)):
+            for zz in range(max(0, z), min(self.sz, z + d)):
+                row = (yy * self.sz + zz) * self.sx
+                for xx in range(max(0, x), min(self.sx, x + w)):
+                    self.cells[row + xx] = t
+
+    def at(self, x, y, z):
+        return self.cells[self.idx(x, y, z)] if self.inside(x, y, z) else None
+
+    def empty(self, x, y, z):
+        return self.inside(x, y, z) and self.cells[self.idx(x, y, z)] is None
+
+    def standable(self, x, y, z):
+        if not (0 <= x < self.sx and 0 <= z < self.sz and 1 <= y and y + 1 < self.sy):
+            return False
+        b = self.at(x, y - 1, z)
+        return b is not None and b != "hazard" and self.empty(x, y, z) and self.empty(x, y + 1, z)
+
+    def bouncy(self, x, y, z):
+        return self.at(x, y - 1, z) == "bouncy"
+
+
+def can_move(g, ax, ay, az, bx, by, bz):
+    dx, dz, dy = bx - ax, bz - az, by - ay
+    dist = (dx * dx + dz * dz) ** 0.5
+    if dy <= 0:
+        ok = dist <= 5.5
+    elif dy == 1:
+        ok = dist <= 5.0
+    elif dy == 2:
+        ok = dist <= 4.0
+    else:
+        ok = False
+    if not ok and g.bouncy(ax, ay, az):
+        ok = dy <= 10 and dist <= 6.0
+    if not ok:
+        return False
+    top = max(ay, by)
+    for y in range(ay, top + 2):
+        if not g.empty(ax, y, az):
+            return False
+    for y in range(by, top + 2):
+        if not g.empty(bx, y, bz):
+            return False
+    if dist > 1.01:
+        n = int(-(-dist * 2.0 // 1))
+        for i in range(1, n):
+            t = i / n
+            cx, cz = int((ax + 0.5 + dx * t) // 1), int((az + 0.5 + dz * t) // 1)
+            if (cx == ax and cz == az) or (cx == bx and cz == bz):
+                continue
+            if not g.empty(cx, top, cz) or not g.empty(cx, top + 1, cz):
+                return False
+    return True
+
+
+def build_reach_grid(mp):
+    g = Grid(mp)
+    # Moving platforms / elevators: solid at both ends of their travel, and standing on one
+    # end carries you to the other. Other solid parts (pistons, spinners) are left out:
+    # they move, so treating them as walls would report false dead ends.
+    for m in mp.mechs:
+        if m.kind not in ("Platform", "Elevator"):
+            continue
+        p = m.p
+        w, h, d = max(1, int(p["w"])), max(1, int(p["h"])), max(1, int(p["d"]))
+        ox, oy, oz = int(round(p["dx"])), int(round(p["dy"])), int(round(p["dz"]))
+        g.fill(m.x, m.y, m.z, w, h, d, "solid")
+        g.fill(m.x + ox, m.y + oy, m.z + oz, w, h, d, "solid")
+        for xx in range(w):
+            for zz in range(d):
+                a = (m.x + xx, m.y + h, m.z + zz)
+                b = (m.x + ox + xx, m.y + oy + h, m.z + oz + zz)
+                if g.inside(*a) and g.inside(*b):
+                    g.links.setdefault(a, []).append(b)
+                    g.links.setdefault(b, []).append(a)
+    return g
+
+
+def unreachable_spawns(mp):
+    g = build_reach_grid(mp)
+    spawns = [s for s in mp.spawns if g.standable(s[0], s[1], s[2])]
+    if len(spawns) < 2:
+        return []
+    cols = {}
+    for x in range(g.sx):
+        for z in range(g.sz):
+            ys = [y for y in range(1, g.sy - 1) if g.standable(x, y, z)]
+            if ys:
+                cols[(x, z)] = ys
+
+    def flood(start, reverse):
+        seen = {start}
+        queue = [start]
+        targets = {(s[0], s[1], s[2]) for s in spawns}
+        remaining = len(targets - seen)
+        qi = 0
+        while qi < len(queue) and remaining > 0:
+            x, y, z = queue[qi]
+            qi += 1
+            nexts = []
+            for ddx in range(-JUMP_REACH, JUMP_REACH + 1):
+                for ddz in range(-JUMP_REACH, JUMP_REACH + 1):
+                    col = cols.get((x + ddx, z + ddz))
+                    if not col:
+                        continue
+                    for ny in col:
+                        c = (x + ddx, ny, z + ddz)
+                        if c in seen:
+                            continue
+                        if reverse:
+                            ok = can_move(g, c[0], c[1], c[2], x, y, z)
+                        else:
+                            ok = can_move(g, x, y, z, c[0], c[1], c[2])
+                        if ok:
+                            nexts.append(c)
+            nexts.extend(c for c in g.links.get((x, y, z), ()) if c not in seen and g.standable(*c))
+            for c in nexts:
+                if c in seen:
+                    continue
+                seen.add(c)
+                if c in targets:
+                    remaining -= 1
+                queue.append(c)
+        return seen
+
+    start = (spawns[0][0], spawns[0][1], spawns[0][2])
+    fwd, back = flood(start, False), flood(start, True)
+    return [s for s in spawns if (s[0], s[1], s[2]) not in fwd or (s[0], s[1], s[2]) not in back]
+
+
 def check(mp):
     errors, warnings = [], []
     sx, sy, sz = mp.sx, mp.sy, mp.sz
@@ -408,6 +563,23 @@ def check(mp):
     for t in range(4):
         if teams.get(t, 0) < 1:
             errors.append("team %d has no spawn" % t)
+    counts = [teams.get(t, 0) for t in range(4)]
+    if min(counts) >= 1 and max(counts) != min(counts):
+        warnings.append("uneven team spawns: teams 0-3 have %s" % counts)
+    # Fairness: each team's spawns should be about as far from the middle as every other team's.
+    cx, cz = sx / 2.0, sz / 2.0
+    dists = []
+    for t in range(4):
+        pts = [(x + 0.5, z + 0.5) for (x, y, z, team, line) in mp.spawns if team == t]
+        if pts:
+            dists.append(sum(((px - cx) ** 2 + (pz - cz) ** 2) ** 0.5 for px, pz in pts) / len(pts))
+    if len(dists) == 4 and max(dists) > 0 and (max(dists) - min(dists)) > max(3.0, 0.25 * max(dists)):
+        warnings.append("unfair team spawns: average distance to the center per team %s"
+                        % ["%.1f" % d for d in dists])
+    if not errors:
+        for (x, y, z, team, line) in unreachable_spawns(mp):
+            warnings.append("spawn(%d,%d,%d team %d)@L%d can't reach / be reached from the others "
+                            "(single jumps, no air jumps; may be a false alarm)" % (x, y, z, team, line))
     neutral = sum(n for t, n in teams.items() if t < 0 or t >= MAX_TEAMS)
     if neutral < 4:
         warnings.append("only %d neutral (team -1) spawns; teams 4-7 will use generated spawns"
@@ -418,7 +590,9 @@ def check(mp):
 def warning_kind(w):
     for key, kind in (("overlap", "overlap"), ("neutral", "few neutral spawns"),
                       ("bouncy", "spawn on bouncy"), ("breakable", "spawn on breakable"),
-                      ("side wall", "spawn near wall"), ("duplicate", "duplicate spawn")):
+                      ("side wall", "spawn near wall"), ("duplicate", "duplicate spawn"),
+                      ("past the arena", "part past walls"), ("be reached", "unreachable spawn"),
+                      ("uneven", "uneven teams"), ("unfair", "unfair spawns")):
         if key in w:
             return kind
     return "other"

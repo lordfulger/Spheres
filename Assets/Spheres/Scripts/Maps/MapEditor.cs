@@ -629,11 +629,13 @@ namespace Spheres
                 PushUndo();
                 Map.ResizeArena(nx, ny, nz);
                 int removed = Data.blocks.RemoveAll(b => b.x + b.W > Data.sizeX || b.y + b.H > Data.sizeY || b.z + b.D > Data.sizeZ)
-                            + Data.spawns.RemoveAll(sp => sp.x >= Data.sizeX || sp.y >= Data.sizeY || sp.z >= Data.sizeZ);
+                            + Data.spawns.RemoveAll(sp => sp.x >= Data.sizeX || sp.y >= Data.sizeY || sp.z >= Data.sizeZ)
+                            + Data.mechs.RemoveAll(mc => mc.x >= Data.sizeX || mc.y >= Data.sizeY || mc.z >= Data.sizeZ)
+                            + Data.props.RemoveAll(pr => pr.x >= Data.sizeX || pr.y >= Data.sizeY || pr.z >= Data.sizeZ);
                 if (removed > 0)
                 {
                     Rebuild(Data);
-                    Status("Removed " + removed + " blocks/spawns outside the new arena (Ctrl+Z to undo)");
+                    Status("Removed " + removed + " things outside the new arena (Ctrl+Z to undo)");
                 }
             }
 
@@ -711,6 +713,9 @@ namespace Spheres
         }
 
         static readonly string[] AxisNames = { "X", "Y (up)", "Z" };
+        List<BlockType> lookTypes;
+        string[] lookNames;
+        int lookTypeCount;
 
         void DrawMechPanel()
         {
@@ -723,8 +728,9 @@ namespace Spheres
             UIKit.Text(new Rect(x, y, iw - 40f, 28f), MechKinds.Name(m.kind), UIKit.Label, UIKit.Accent);
             if (UIKit.Btn(new Rect(mechRect.xMax - 40f, y, 30f, 26f), "X", true)) { selectedMech = null; return; }
             y += 32f;
+            // Only the (small) part is serialized every GUI event; the whole-map undo snapshot is built
+            // only when something actually changed (it used to serialize the full map several times a frame).
             var before = JsonUtility.ToJson(m);
-            string snapshot = Data.ToJson(false);
             const float rh = 28f, gap = 30f;
             bool point = m.kind == MechKinds.Pendulum;
             if (!point)
@@ -757,9 +763,15 @@ namespace Spheres
             if (m.deadly) { m.damage = UIKit.Stepper(new Rect(x, y, iw, rh), "Damage", m.damage, 5f, 5f, 200f); y += gap; }
             if (m.kind != MechKinds.Pendulum && m.kind != MechKinds.Saw && m.kind != MechKinds.Spikes)
             {
-                var types = BlockTypes.All.Where(t => !t.Transparent).ToList();
+                if (lookTypes == null || lookTypes.Count == 0 || BlockTypes.All.Count != lookTypeCount)
+                {
+                    lookTypeCount = BlockTypes.All.Count;
+                    lookTypes = BlockTypes.All.Where(t => !t.Transparent).ToList();
+                    lookNames = lookTypes.Select(t => t.Name).ToArray();
+                }
+                var types = lookTypes;
                 int ti = Mathf.Max(0, types.FindIndex(t => t.Id == m.type));
-                ti = UIKit.Cycle(new Rect(x, y, iw, rh), "Look", ti, types.Select(t => t.Name).ToArray());
+                ti = UIKit.Cycle(new Rect(x, y, iw, rh), "Look", ti, lookNames);
                 m.type = types[Mathf.Clamp(ti, 0, types.Count - 1)].Id;
                 y += gap;
             }
@@ -774,8 +786,12 @@ namespace Spheres
                 return;
             }
             mechRect.height = y + 40f - mechRect.y;
-            if (JsonUtility.ToJson(m) != before)
+            string after = JsonUtility.ToJson(m);
+            if (after != before)
             {
+                JsonUtility.FromJsonOverwrite(before, m);
+                string snapshot = Data.ToJson(false);
+                JsonUtility.FromJsonOverwrite(after, m);
                 undo.Push(snapshot);
                 redo.Clear();
                 selectedMech = Map.RebuildMech(selectedMech);
