@@ -51,7 +51,18 @@ namespace Spheres
         }
 
         /// <summary>Joystick n (1-based) axis k (1-based), configured as "Spheres_J{n}_A{k}".</summary>
-        public static float JoyAxis(int joystick, int axis) => Axis("Spheres_J" + joystick + "_A" + axis);
+        public static float JoyAxis(int joystick, int axis)
+        {
+            if (joystick < 1 || axis < 1) return 0f;
+            // Cache the axis names: building "Spheres_J{n}_A{k}" per read allocated every frame for every pad.
+            if (joystick > JoyCacheSize || axis > JoyCacheSize) return Axis("Spheres_J" + joystick + "_A" + axis);
+            var name = joyAxisNames[joystick - 1, axis - 1];
+            if (name == null) joyAxisNames[joystick - 1, axis - 1] = name = "Spheres_J" + joystick + "_A" + axis;
+            return Axis(name);
+        }
+
+        const int JoyCacheSize = 32;
+        static readonly string[,] joyAxisNames = new string[JoyCacheSize, JoyCacheSize];
 
         public static KeyCode JoyButton(int joystick, int button) =>
             (KeyCode)((int)KeyCode.Joystick1Button0 + (joystick - 1) * 20 + button);
@@ -111,7 +122,9 @@ namespace Spheres
             if (IsKeyboard)
             {
                 float sens = s != null ? s.mouseSensitivity : 2f;
-                bool locked = Cursor.lockState == CursorLockMode.Locked;
+                // Phones: touches are also simulated as mouse input, so never read the mouse there (a tap
+                // anywhere would fire and the move-stick thumb would turn the camera), even if the cursor reports locked.
+                bool locked = Cursor.lockState == CursorLockMode.Locked && !Application.isMobilePlatform;
                 look = locked ? new Vector2(SafeInput.Axis("Mouse X"), SafeInput.Axis("Mouse Y")) * sens : Vector2.zero;
                 move = new Vector2(
                     (binds.KeyHeld(GameAction.MoveRight) ? 1f : 0f) - (binds.KeyHeld(GameAction.MoveLeft) ? 1f : 0f),
@@ -140,7 +153,8 @@ namespace Spheres
             {
                 int j = Joystick;
                 var profile = Controllers.Profile(j);
-                float sens = (s != null ? s.gamepadSensitivity : 160f) * dt;
+                // Real time, so stick look keeps its speed during the round-end slow motion (the mouse does too).
+                float sens = (s != null ? s.gamepadSensitivity : 160f) * Mathf.Min(Time.unscaledDeltaTime, 0.1f);
                 look = Deadzone(Controllers.RightStick(j, profile), 0.15f) * sens;
                 move = Deadzone(Controllers.LeftStick(j, profile), 0.2f);
                 bool jump = binds.PadHeld(GameAction.Jump, j, profile);

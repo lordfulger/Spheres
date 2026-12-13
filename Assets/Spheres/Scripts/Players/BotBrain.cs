@@ -44,8 +44,19 @@ namespace Spheres
         /// <summary>True while the bot is following a navigation path (for debugging/mods).</summary>
         public bool FollowingPath { get; private set; }
         readonly float noiseSeed = Random.value * 100f;
-        readonly HashSet<Bullet> rolled = new HashSet<Bullet>();
+        // Bullets are pooled, so remember which shots we already rolled a block for by their unique NetId,
+        // not by object (a recycled bullet would otherwise never be blocked again).
+        readonly HashSet<int> rolled = new HashSet<int>();
         static readonly RaycastHit[] buffer = new RaycastHit[16];
+        static readonly float[] AvoidAngles = { 45f, -45f, 90f, -90f, 135f, -135f };
+
+        // Stuck detection: if we've been trying to move for a while but barely moved, hop and sidestep.
+        Vector3 stuckAnchor;
+        float stuckTimer, stuckIntent, unstuckTimer;
+        Vector3 unstuckDir;
+        // NearestGround scans every map block; cache it briefly while falling.
+        Vector3 groundCache;
+        float groundCacheTimer;
 
         public BotBrain(BotDifficulty difficulty) { Difficulty = difficulty; }
 
@@ -53,11 +64,23 @@ namespace Spheres
 
         public void OnSpawn(Player player, Vector3 lookDirection)
         {
-            aimDir = lookDirection.normalized;
+            aimDir = lookDirection.sqrMagnitude > 0.0001f ? lookDirection.normalized : Vector3.forward;
             AimPoint = player.Head.position + aimDir * 20f;
             Target = null;
             retargetTimer = 0f;
             rolled.Clear();
+            // Forget the last life's route (it may belong to the previous map) and line of sight.
+            path = null;
+            pathIndex = 0;
+            pathTimer = 0f;
+            hasLos = false;
+            losTimer = 0f;
+            commitJumpTimer = 0f;
+            jumpCooldown = 0f;
+            envBlockCooldown = 0f;
+            stuckAnchor = player.transform.position;
+            stuckTimer = stuckIntent = unstuckTimer = 0f;
+            groundCacheTimer = 0f;
         }
 
         public void Tick(Player self, float dt)
@@ -88,7 +111,10 @@ namespace Spheres
             if (retargetTimer <= 0f || Target == null || !Target.IsAlive)
             {
                 retargetTimer = Random.Range(0.4f, 0.8f);
+                var old = Target;
                 Target = ChooseTarget(self);
+                // Line of sight was for the old target: re-check now so we never fire at the new one through a wall.
+                if (Target != old) { hasLos = false; losTimer = 0f; }
             }
             if (strafeTimer <= 0f)
             {
@@ -97,7 +123,7 @@ namespace Spheres
                 if (Random.value < 0.15f) strafeDir = 0f;
             }
 
-            UpdateMovement(self, map);
+            UpdateMovement(self, map, dt);
             UpdateAim(self, dt);
             UpdateBlocking(self, map);
             if (self.Weapon.Ammo <= 0) ReloadPressed = true;
@@ -129,7 +155,7 @@ namespace Spheres
 
         // ------------------------------------------------------------------ movement
 
-        void UpdateMovement(Player self, MapRuntime map)
+        void UpdateMovement(Player self, MapRuntime map, float dt)
         {
             Vector3 pos = self.transform.position;
             Vector3 move = Vector3.zero;
@@ -139,7 +165,7 @@ namespace Spheres
             if (Target != null && map != null && (!hasLos || Mathf.Abs(Target.transform.position.y - pos.y) > 2.5f))
             {
                 // Can't see or reach them directly: route through the navigation graph.
-                pathTimer -= Time.deltaTime;
+                pathTimer -= dt;
                 if (pathTimer <= 0f || path == null)
                 {
                     pathTimer = Random.Range(0.8f, 1.2f);
@@ -201,11 +227,12 @@ namespace Spheres
 
             if (self.Grounded)
             {
+                UpdateStuck(self, ref move, ref wantJump, dt);
                 if (commitJumpTimer <= 0f) move = AvoidEdges(self, move, ref wantJump);
-                // Hop over low obstacles in our path (only if we'd land somewhere safe).
+                // Hop over low obstacles in our path (only if we'd land somewhere safe). Ramps are walked up.
                 if (move.sqrMagnitude > 0.1f &&
                     Physics.Raycast(pos + Vector3.up * 0.4f * self.Size, move.normalized, out var obstacle, 1.1f * self.Size, Bullet.CollisionMask, QueryTriggerInteraction.Ignore) &&
-                    obstacle.collider.GetComponent<Player>() == null && LandingSafe(self, move))
+                    obstacle.normal.y < 0.6f && obstacle.collider.GetComponent<Player>() == null && LandingSafe(self, move))
                     wantJump = true;
                 // The occasional hop to be harder to hit - never toward an edge.
                 if (Random.value < 0.0015f * (1f + P.Aggression) && LandingSafe(self, move)) wantJump = true;
@@ -216,7 +243,13 @@ namespace Spheres
                 bool groundBelow = Physics.Raycast(pos + Vector3.up * 0.2f, Vector3.down, 40f, Bullet.CollisionMask, QueryTriggerInteraction.Ignore);
                 if (!groundBelow && map != null && commitJumpTimer <= 0f)
                 {
-                    Vector3 home = NearestGround(self, map) - pos;
+                    groundCacheTimer -= dt;
+                    if (groundCacheTimer <= 0f)
+                    {
+                        groundCacheTimer = 0.25f;
+                        groundCache = NearestGround(self, map);
+                    }
+                    Vector3 home = groundCache - pos;
                     home.y = 0f;
                     if (home.sqrMagnitude > 0.25f) move = home.normalized;
                     if (self.Velocity.y < -3f && self.CanAirJump) wantJump = true;
@@ -229,6 +262,40 @@ namespace Spheres
                 jumpCooldown = Random.Range(0.35f, 0.7f);
             }
             Move = move;
+        }
+
+        void UpdateStuck(Player self, ref Vector3 move, ref bool wantJump, float dt)
+        {
+            Vector3 pos = self.transform.position;
+            if (unstuckTimer > 0f)
+            {
+                unstuckTimer -= dt;
+                move = unstuckDir;
+                stuckAnchor = pos;
+                stuckTimer = stuckIntent = 0f;
+                return;
+            }
+            stuckTimer += dt;
+            stuckIntent += Mathf.Clamp01(move.magnitude) * dt;
+            if (stuckTimer < 1f) return;
+            Vector3 moved = pos - stuckAnchor;
+            moved.y = 0f;
+            // Wanted to move most of the last second (at least ~2.5 m at walking speed) but moved under half a meter.
+            if (stuckIntent > 0.6f && moved.sqrMagnitude < 0.25f && move.sqrMagnitude > 0.1f)
+            {
+                Vector3 dir = new Vector3(move.x, 0f, move.z).normalized;
+                float side = Random.value < 0.5f ? -1f : 1f;
+                unstuckDir = Quaternion.Euler(0f, 90f * side, 0f) * dir;
+                if (!IsSafe(self, unstuckDir, 1.4f)) unstuckDir = -unstuckDir;
+                if (!IsSafe(self, unstuckDir, 1.4f)) unstuckDir = -dir;
+                unstuckTimer = 0.5f;
+                strafeDir = -strafeDir;
+                pathTimer = 0f; // re-plan the route
+                if (LandingSafe(self, dir)) wantJump = true;
+                move = unstuckDir;
+            }
+            stuckAnchor = pos;
+            stuckTimer = stuckIntent = 0f;
         }
 
         Vector3 AvoidEdges(Player self, Vector3 move, ref bool wantJump)
@@ -244,8 +311,7 @@ namespace Spheres
                 commitJumpTimer = 0.8f;
                 return move;
             }
-            float[] angles = { 45f, -45f, 90f, -90f, 135f, -135f };
-            foreach (var a in angles)
+            foreach (var a in AvoidAngles)
             {
                 Vector3 d = Quaternion.Euler(0f, a, 0f) * dir;
                 if (IsSafe(self, d, 1.4f)) return d * move.magnitude;
@@ -291,8 +357,10 @@ namespace Spheres
             float bestDist = float.MaxValue;
             foreach (var block in map.Blocks)
             {
-                if (block.Type != null && block.Type.DamagePerSecond > 0f) continue;
-                var bounds = block.GetComponent<Collider>().bounds;
+                if (block == null || (block.Type != null && block.Type.DamagePerSecond > 0f)) continue;
+                var col = block.GetComponent<Collider>();
+                if (col == null || !col.enabled) continue;
+                var bounds = col.bounds;
                 if (bounds.max.y > pos.y + 4f) continue;
                 Vector3 top = new Vector3(bounds.center.x, bounds.max.y, bounds.center.z);
                 Vector3 closest = bounds.ClosestPoint(new Vector3(pos.x, bounds.max.y, pos.z));
@@ -356,6 +424,7 @@ namespace Spheres
         {
             Vector3 to = target.Center - from;
             float dist = to.magnitude;
+            if (dist < 0.01f) return true;
             int n = Physics.RaycastNonAlloc(new Ray(from, to / dist), buffer, dist, Bullet.CollisionMask, QueryTriggerInteraction.Ignore);
             float nearest = float.MaxValue;
             Player nearestPlayer = null;
@@ -399,13 +468,13 @@ namespace Spheres
                 if (tStar < 0f || tStar > P.ReactionWindow) continue;
                 float miss = (r - v * tStar).magnitude;
                 if (miss > hitRadius + b.Radius + b.ExplosionRadius * 0.6f) continue;
-                if (rolled.Add(b) && Random.value < P.BlockChance)
+                if (rolled.Count > 256) rolled.Clear(); // worst case a live shot gets a second roll
+                if (rolled.Add(b.NetId) && Random.value < P.BlockChance)
                 {
                     BlockPressed = true;
                     return;
                 }
             }
-            if (rolled.Count > 64) rolled.RemoveWhere(x => x == null);
 
             // Environmental hazards: bottom border, damaging walls, hard landings.
             if (map == null || envBlockCooldown > 0f) return;

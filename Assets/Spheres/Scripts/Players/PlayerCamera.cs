@@ -152,20 +152,17 @@ namespace Spheres
         {
             if (Target != null && Target.IsAlive) return Target;
             if (KillCamActive) return Killer;
-            var alivePlayers = new System.Collections.Generic.List<Player>();
-            foreach (var p in Player.All) if (p.IsAlive && p.Team == Target.Team) alivePlayers.Add(p);
-            foreach (var p in Player.All) if (p.IsAlive && p.Team != Target.Team) alivePlayers.Add(p);
-            if (alivePlayers.Count > 0) return alivePlayers[((spectateIndex % alivePlayers.Count) + alivePlayers.Count) % alivePlayers.Count];
-            // Spectate a living teammate, otherwise anyone alive.
-            Player any = null;
-            foreach (var p in Player.All)
-            {
-                if (!p.IsAlive) continue;
-                if (p.Team == Target.Team) return p;
-                if (any == null) any = p;
-            }
-            return any != null ? any : Target;
+            // Cycle through living teammates first, then everyone else (reused list: this runs every frame while dead).
+            var alivePlayers = spectateBuffer;
+            alivePlayers.Clear();
+            foreach (var p in Player.All) if (p != null && p.IsAlive && p.Team == Target.Team) alivePlayers.Add(p);
+            foreach (var p in Player.All) if (p != null && p.IsAlive && p.Team != Target.Team) alivePlayers.Add(p);
+            Player pick = alivePlayers.Count > 0 ? alivePlayers[((spectateIndex % alivePlayers.Count) + alivePlayers.Count) % alivePlayers.Count] : Target;
+            alivePlayers.Clear();
+            return pick;
         }
+
+        static readonly System.Collections.Generic.List<Player> spectateBuffer = new System.Collections.Generic.List<Player>();
 
         void LateUpdate()
         {

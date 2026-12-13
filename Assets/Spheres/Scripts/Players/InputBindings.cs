@@ -259,14 +259,26 @@ namespace Spheres
             return b;
         }
 
+        // Plain loops: these run several times per frame per local player, and a LINQ lambda capturing the action
+        // allocated on every call.
         public KeyBinding Key(GameAction a)
         {
-            var k = keys.FirstOrDefault(x => x.action == a);
-            if (k == null) { k = Defaults().keys.First(x => x.action == a); keys.Add(k); }
+            for (int i = 0; i < keys.Count; i++)
+                if (keys[i] != null && keys[i].action == a) return keys[i];
+            KeyBinding k = null;
+            foreach (var d in Defaults().keys) if (d.action == a) { k = d; break; }
+            if (k == null) k = new KeyBinding { action = a };
+            keys.Add(k);
             return k;
         }
 
-        public PadBinding Pad(GameAction a) => pads.FirstOrDefault(x => x.action == a);
+        public PadBinding Pad(GameAction a)
+        {
+            if (pads == null) return null;
+            for (int i = 0; i < pads.Count; i++)
+                if (pads[i] != null && pads[i].action == a) return pads[i];
+            return null;
+        }
 
         public bool KeyHeld(GameAction a)
         {
@@ -363,7 +375,7 @@ namespace Spheres
 #if SPHERES_INPUT_SYSTEM
             var pads = UnityEngine.InputSystem.Gamepad.all;
             int i = joystick - 1;
-            if (i >= pads.Count) return;
+            if (i >= pads.Count || i >= until.Length) return;
             pads[i].SetMotorSpeeds(Mathf.Clamp01(low * Strength), Mathf.Clamp01(high * Strength));
             until[i] = Time.unscaledTime + duration;
 #endif

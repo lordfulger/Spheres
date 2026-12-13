@@ -27,7 +27,7 @@ namespace Spheres
         public static bool ScoreboardHeld { get; private set; }
 
         enum Button { Fire, Jump, Block, Reload, Score, Pause }
-        static readonly string[] Labels = { "FIRE", "JUMP", "BLOCK", "R", "TAB", "II" };
+        static readonly string[] Labels = { "<b>FIRE</b>", "<b>JUMP</b>", "<b>BLOCK</b>", "<b>R</b>", "<b>TAB</b>", "<b>II</b>" };
 
         const float StickRadius = 80f;
         static int moveId = -1, lookId = -1, fireId = -1, scoreId = -1;
@@ -42,7 +42,7 @@ namespace Spheres
                 var gm = GameManager.Instance;
                 if (gm == null) return false;
                 var s = gm.State;
-                return s == GameState.Fighting || s == GameState.RoundIntro || s == GameState.RoundEnd;
+                return (s == GameState.Fighting || s == GameState.RoundIntro || s == GameState.RoundEnd) && !gm.Paused;
             }
         }
 
@@ -88,7 +88,9 @@ namespace Spheres
             }
 
             Vector2 look = Vector2.zero;
-            for (int i = 0; i < Input.touchCount; i++)
+            bool seenMove = false, seenLook = false, seenFire = false, seenScore = false;
+            int count = Input.touchCount;
+            for (int i = 0; i < count; i++)
             {
                 var t = Input.GetTouch(i);
                 var p = ToVirtual(t.position);
@@ -117,7 +119,18 @@ namespace Spheres
                         if (t.fingerId == scoreId) scoreId = -1;
                         break;
                 }
+                // Checked after the switch so a finger claimed this frame counts as present.
+                if (t.fingerId == moveId) seenMove = true;
+                if (t.fingerId == lookId) seenLook = true;
+                if (t.fingerId == fireId) seenFire = true;
+                if (t.fingerId == scoreId) seenScore = true;
             }
+            // A finger can vanish without an Ended/Canceled phase (app lost focus, OS gesture, too many touches):
+            // let go of it so fire or the stick never stay stuck on.
+            if (!seenMove) moveId = -1;
+            if (!seenLook) lookId = -1;
+            if (!seenFire) fireId = -1;
+            if (!seenScore) scoreId = -1;
 
             if (moveId >= 0)
             {
@@ -167,7 +180,7 @@ namespace Spheres
                 GUI.color = new Color(col.r, col.g, col.b, 0.7f);
                 GUI.DrawTexture(r, ring);
                 GUI.color = old;
-                UIKit.Shadowed(r, "<b>" + Labels[i] + "</b>", UIKit.SmallCenter, new Color(1f, 1f, 1f, 0.9f));
+                UIKit.Shadowed(r, Labels[i], UIKit.SmallCenter, new Color(1f, 1f, 1f, 0.9f));
             }
             GUI.color = old;
         }

@@ -261,11 +261,20 @@ namespace Spheres
         {
             int idx = Cards.LastIndexOf(card);
             if (idx < 0) return false;
+            // Copies of this card before removal; each copy added the same number of effects (one per effect id
+            // that the registry could create), so remove the last copy's share, newest first.
+            int copies = 0;
+            for (int i = 0; i < Cards.Count; i++) if (Cards[i] == card) copies++;
             Cards.RemoveAt(idx);
-            var effect = Effects.LastOrDefault(e => e.Card == card);
-            if (effect != null)
+            int owned = 0;
+            for (int i = 0; i < Effects.Count; i++) if (Effects[i].Card == card) owned++;
+            int toRemove = owned / copies;
+            for (int i = Effects.Count - 1; i >= 0 && toRemove > 0; i--)
             {
-                Effects.Remove(effect);
+                var effect = Effects[i];
+                if (effect.Card != card) continue;
+                Effects.RemoveAt(i);
+                toRemove--;
                 SafeEffect(effect, x => x.OnRemoved());
             }
             RecalculateStats();
@@ -301,12 +310,20 @@ namespace Spheres
             BlockCooldownTimer = 0f;
             InvulnerableTimer = 0f;
             slowTimer = poisonTimer = 0f;
+            slowAmount = poisonDps = poisonTick = 0f;
+            poisonSource = null;
             stunTimer = 0f;
             Barrier = 0f;
             barrierTimer = 0f;
             airJumpsUsed = 0;
             borderCooldown = 0f;
+            hazardTick = 0f;
+            stepUpCooldown = 0f;
+            RidingMech = null; // the old platform's motion must not carry us from the new spawn point
+            groundMech = null;
+            if (flashTimer > 0f) { flashTimer = 0f; SetBodyMaterial(null); }
             LastAttacker = null;
+            if (newRound) LastDamagedTime = -100f;
             lookDirection.y = 0f;
             if (lookDirection.sqrMagnitude < 0.01f) lookDirection = Vector3.forward;
             AimDirection = lookDirection.normalized;
@@ -562,7 +579,7 @@ namespace Spheres
             if (!alive) shield.SetActive(false);
             else
             {
-                transform.position = position;
+                Teleport(position);
                 netHealth = -1f;
                 PlaySpawnAnimation();
             }
@@ -638,6 +655,7 @@ namespace Spheres
                 }
             }
             groundMech = null;
+            hitWall = false;
             var flags = Controller.Move(Velocity * dt);
             Grounded = (flags & CollisionFlags.Below) != 0;
             RidingMech = Grounded ? groundMech : null;
@@ -662,10 +680,19 @@ namespace Spheres
             if ((flags & CollisionFlags.Sides) != 0)
             {
                 // Bleed knockback when slamming into walls (but don't slow normal running along them).
-                if (new Vector3(Velocity.x, 0f, Velocity.z).magnitude > speed + 1f)
+                Vector3 hv = new Vector3(Velocity.x, 0f, Velocity.z);
+                if (hv.magnitude > speed + 1f)
                 {
-                    Velocity.x *= 0.9f;
-                    Velocity.z *= 0.9f;
+                    hv *= Mathf.Pow(0.9f, dt * 60f); // 10% per 60 Hz frame, independent of frame rate
+                    // The wall stops the part of the knockback that points into it, so you slide along it
+                    // instead of staying pinned (and having to fight that leftover velocity to walk away).
+                    if (hitWall)
+                    {
+                        float into = Vector3.Dot(hv, wallNormal);
+                        if (into < 0f) hv -= wallNormal * into;
+                    }
+                    Velocity.x = hv.x;
+                    Velocity.z = hv.z;
                 }
                 if (Grounded && move.sqrMagnitude > 0.2f) TryStepUp(move);
             }
@@ -692,15 +719,31 @@ namespace Spheres
 
         static readonly System.Collections.Generic.Dictionary<Rigidbody, float> pushedAt = new System.Collections.Generic.Dictionary<Rigidbody, float>();
 
+        // One-entry cache: the controller reports the same ground collider every frame.
+        Collider hitCacheCol;
+        BlockInfo hitCacheInfo;
+        Mechanism hitCacheMech;
+        bool hitWall;
+        Vector3 wallNormal;
+
         void OnControllerColliderHit(ControllerColliderHit hit)
         {
-            if (hit.normal.y > 0.6f)
+            var col = hit.collider;
+            if (col == null) return;
+            if (!ReferenceEquals(col, hitCacheCol))
             {
-                var mech = hit.collider.GetComponentInParent<Mechanism>();
-                if (mech != null) groundMech = mech;
+                hitCacheCol = col;
+                hitCacheInfo = col.GetComponent<BlockInfo>();
+                hitCacheMech = col.GetComponentInParent<Mechanism>();
             }
+            if (hit.normal.y > 0.6f && hitCacheMech != null) groundMech = hitCacheMech;
             // Shove loose props (crates, balls) when walking into them.
-            var rb = hit.collider.attachedRigidbody;
+            var rb = col.attachedRigidbody;
+            if (Mathf.Abs(hit.normal.y) < 0.5f && (rb == null || rb.isKinematic))
+            {
+                var n = new Vector3(hit.normal.x, 0f, hit.normal.z);
+                if (n.sqrMagnitude > 0.0001f) { wallNormal = n.normalized; hitWall = true; }
+            }
             if (rb != null && !rb.isKinematic && hit.moveDirection.y > -0.4f)
             {
                 var push = new Vector3(hit.moveDirection.x, 0f, hit.moveDirection.z);
@@ -735,7 +778,7 @@ namespace Spheres
                 }
                 if (prop != null && !prop.Kind.Kickable) prop.LastAttacker = this;
             }
-            var info = hit.collider.GetComponent<BlockInfo>();
+            var info = hitCacheInfo;
             if (info == null || info.Type == null) return;
             if (info.Type.DamagePerSecond > 0f) hazardBlock = info;
             if (hit.normal.y > 0.6f)
@@ -913,9 +956,11 @@ namespace Spheres
                 shield.transform.localScale = Vector3.one * 2.1f * pulse * EaseOutBack(shieldPop);
                 shieldRing.localRotation = Quaternion.Euler(Mathf.Sin(Time.time * 3f) * 35f, Time.time * 240f, Mathf.Cos(Time.time * 2.3f) * 35f);
                 shieldFlash = Mathf.Max(0f, shieldFlash - Time.deltaTime * 5f);
-                if (shieldMat != null && shieldMat.HasProperty("_Flash")) shieldMat.SetFloat("_Flash", shieldFlash);
+                if (shieldMat != null && shieldMat.HasProperty(FlashId)) shieldMat.SetFloat(FlashId, shieldFlash);
             }
         }
+
+        static readonly int FlashId = Shader.PropertyToID("_Flash");
 
         static float EaseOutBack(float t)
         {
@@ -1160,6 +1205,11 @@ namespace Spheres
             IsAlive = false;
             Health = 0f;
             Deaths++;
+            // Statuses end with death (they were still sent to clients and shown on the corpse's HUD).
+            slowTimer = poisonTimer = stunTimer = barrierTimer = 0f;
+            Barrier = 0f;
+            BlockTimer = 0f;
+            RidingMech = null;
             var killer = info.Source != null && info.Source != this ? info.Source : LastAttacker;
             if (killer != null && killer != this)
             {
