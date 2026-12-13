@@ -73,7 +73,7 @@ namespace Spheres
 
         protected bool IsNewPull()
         {
-            int s = Player.Weapon.ShotsFired;
+            int s = Player.Weapon.PullId;
             if (s == lastShot) return false;
             lastShot = s;
             return true;
@@ -107,7 +107,9 @@ namespace Spheres
             for (int i = pending.Count - 1; i >= 0; i--)
             {
                 if (Time.time < pending[i]) continue;
+                bool stale = Time.time - pending[i] > 0.5f; // queued before a death: don't fire a burst of echoes on respawn
                 pending.RemoveAt(i);
+                if (stale) continue;
                 Vector3 muzzle = Player.Muzzle.position;
                 Vector3 dir = Player.Input != null ? Player.Input.AimPoint - muzzle : Player.AimDirection;
                 if (dir.sqrMagnitude < 0.01f) dir = Player.AimDirection;
@@ -115,7 +117,12 @@ namespace Spheres
                 var echo = Bullet.Spawn(Player, muzzle, dir * Player.GetStat(Stat.BulletSpeed));
                 echo.Damage *= 0.6f;
                 echo.Data[EchoFlag] = true;
-                Player.ForEachEffect(e => e.OnFire(echo));
+                var fx = Player.Effects;
+                for (int k = 0; k < fx.Count && !echo.IsDead; k++)
+                {
+                    try { fx[k].OnFire(echo); }
+                    catch (System.Exception e) { Debug.LogException(e); }
+                }
                 Sfx.Play("shoot", 0.25f);
             }
         }
@@ -137,6 +144,7 @@ namespace Spheres
 
         public override void OnFire(Bullet bullet)
         {
+            if (CardSynergy.IsCardShot(bullet)) return;
             if (IsNewPull()) boosted = Player.Weapon.Ammo >= Player.Weapon.MaxAmmo;
             if (!boosted) return;
             bullet.Damage *= 1.8f;
@@ -154,6 +162,7 @@ namespace Spheres
 
         public override void OnFire(Bullet bullet)
         {
+            if (CardSynergy.IsCardShot(bullet)) return;
             if (IsNewPull())
             {
                 boosting = armed;
@@ -175,11 +184,12 @@ namespace Spheres
 
         public override void OnBulletUpdate(Bullet bullet, float dt)
         {
-            float total = bullet.Data.TryGetValue(Key, out var v) ? (float)v : 1f;
+            // Bullet.Values (not Data): this runs every frame for every bullet, and boxing a float into Data would allocate.
+            float total = bullet.Values.TryGetValue(Key, out var v) ? v : 1f;
             if (total >= 3f) return;
             float step = Mathf.Min(1f + dt * 1.1f, 3f / total);
             total *= step;
-            bullet.Data[Key] = total;
+            bullet.Values[Key] = total;
             bullet.Damage *= step;
             bullet.SetRadius(bullet.Radius * step);
         }
@@ -438,9 +448,13 @@ namespace Spheres
                 cubes[i].localPosition = new Vector3(Mathf.Cos(a) * 1.25f, 0.75f, Mathf.Sin(a) * 1.25f);
                 cubes[i].localRotation = Quaternion.Euler(angle, angle * 0.7f, 0f);
                 Vector3 c = cubes[i].position;
-                foreach (var b in Bullet.Active.ToArray())
+                // Backwards over the live list (Kill removes the bullet from it) instead of copying it every frame.
+                var active = Bullet.Active;
+                for (int j = active.Count - 1; j >= 0; j--)
                 {
-                    if (b == null || b.Team == Player.Team) continue;
+                    if (j >= active.Count) continue;
+                    var b = active[j];
+                    if (b == null || b.IsDead || b.Team == Player.Team) continue;
                     if ((b.Position - c).sqrMagnitude > 0.36f + b.Radius * b.Radius) continue;
                     Fx.Burst(b.Position, b.Color, 4, 3f, 0.08f, 0.2f);
                     b.Kill(false);

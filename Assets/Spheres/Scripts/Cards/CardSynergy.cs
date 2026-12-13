@@ -9,7 +9,9 @@ namespace Spheres
     /// - On-hit cards (poison, frost, stun, hush, ammo refund, frenzy...) trigger from ALL your damage: explosions,
     ///   zaps, shockwaves, thorns, mines, turret shots, reflected bullets. Explosive + Venom = poison bombs.
     /// - Bullets made from your bullets (splits, echoes, guard bursts, turret shots, reflected bullets) carry your
-    ///   bullet cards: homing, bouncing, piercing, ghosting, fuses, boomerangs, growth...
+    ///   bullet cards: homing, bouncing, piercing, ghosting, fuses, boomerangs, growth... Trigger-pull boosts (Overcharge,
+    ///   Full Clip, Riposte) stay with the shots you actually fire (and their echoes), so a bullet bounced between two
+    ///   blockers can't multiply its damage on every reflect.
     /// - Explosive bullets also burst on every bounce and every enemy they pierce.
     /// - Card abilities scale with your stats: zaps, shockwaves and mines hit harder with more Damage,
     ///   shockwaves and mines get bigger with Blast Radius.
@@ -31,8 +33,12 @@ namespace Spheres
             depth++;
             try
             {
-                var t = target;
-                owner.ForEachEffect(e => e.OnBulletHitPlayer(bullet, t, info));
+                var fx = owner.Effects;
+                for (int i = 0; i < fx.Count; i++)
+                {
+                    try { fx[i].OnBulletHitPlayer(bullet, target, info); }
+                    catch (System.Exception e) { Debug.LogException(e); }
+                }
             }
             finally { depth--; }
         }
@@ -49,13 +55,29 @@ namespace Spheres
 
         /// <summary>
         /// A bullet made by a card (turret, guard burst, reflected shot) gets the owner's per-bullet cards:
-        /// fuses, ghosting, boomerang, overcharge... Marked as an echo so it doesn't spawn more echoes.
+        /// fuses, ghosting, boomerang... Marked as an echo so it doesn't spawn more echoes, and as a
+        /// <see cref="CardShotFlag"/> so trigger-pull boosts (Overcharge, Full Clip, Riposte) skip it.
         /// </summary>
         public static void ApplyFireEffects(Player owner, Bullet b)
         {
             if (owner == null || b == null || b.IsDead) return;
             b.Data[EchoShotEffect.EchoFlag] = true;
-            owner.ForEachEffect(e => e.OnFire(b));
+            b.Data[CardShotFlag] = true;
+            var fx = owner.Effects;
+            for (int i = 0; i < fx.Count && !b.IsDead; i++)
+            {
+                try { fx[i].OnFire(b); }
+                catch (System.Exception e) { Debug.LogException(e); }
+            }
         }
+
+        /// <summary>
+        /// Bullet.Data key set on bullets made by cards rather than by pulling the trigger (turret shots, guard bursts,
+        /// reflected bullets). Effects that boost "this shot" should leave these alone.
+        /// </summary>
+        public const string CardShotFlag = "spheres.cardshot";
+
+        /// <summary>True if this bullet came from a card (turret, guard burst, reflect) rather than the trigger.</summary>
+        public static bool IsCardShot(Bullet b) => b != null && b.Data.ContainsKey(CardShotFlag);
     }
 }

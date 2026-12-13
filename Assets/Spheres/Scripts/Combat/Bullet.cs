@@ -43,6 +43,8 @@ namespace Spheres
         public readonly HashSet<Player> AlreadyHit = new HashSet<Player>();
         /// <summary>Free storage for effects/mods (e.g. "split" flags).</summary>
         public readonly Dictionary<string, object> Data = new Dictionary<string, object>();
+        /// <summary>Free numeric storage for effects/mods. Unlike <see cref="Data"/>, writing a number here doesn't allocate (no boxing), so use it for values updated every frame.</summary>
+        public readonly Dictionary<string, float> Values = new Dictionary<string, float>();
 
         public Vector3 Position => transform.position;
         /// <summary>True once the bullet has been killed (it may already be back in the pool).</summary>
@@ -51,7 +53,8 @@ namespace Spheres
         static readonly RaycastHit[] hitBuffer = new RaycastHit[24];
         static readonly Collider[] overlapBuffer = new Collider[8];
         Transform visual;
-        bool dead, checkedSpawnOverlap;
+        bool dead, checkedSpawnOverlap, pooled;
+        TrailRenderer trail;
 
         public static Bullet Spawn(Player owner, Vector3 position, Vector3 velocity)
         {
@@ -69,8 +72,6 @@ namespace Spheres
             b.ResetState();
             b.transform.position = position;
             b.gameObject.SetActive(true);
-            var trail0 = b.GetComponent<TrailRenderer>();
-            if (trail0 != null) trail0.Clear();
             b.NetId = ++nextNetId;
             b.SpawnPosition = position;
             b.Owner = owner;
@@ -97,9 +98,13 @@ namespace Spheres
                 b.Color = Color.white;
             }
             b.BuildVisual();
-            // Homing bullets leave a long trail so you can see them curving (and know to block).
-            var tr = b.GetComponent<TrailRenderer>();
-            if (tr != null) tr.time = b.Homing > 0f ? 0.4f : 0.12f;
+            if (b.trail == null) b.trail = b.GetComponent<TrailRenderer>();
+            if (b.trail != null)
+            {
+                b.trail.Clear(); // a reused bullet must not draw a streak from where it last died
+                // Homing bullets leave a long trail so you can see them curving (and know to block).
+                b.trail.time = b.Homing > 0f ? 0.4f : 0.12f;
+            }
             return b;
         }
 
@@ -123,6 +128,7 @@ namespace Spheres
             b.Color = Color;
             b.BuildVisual();
             foreach (var kv in Data) b.Data[kv.Key] = kv.Value;
+            foreach (var kv in Values) b.Values[kv.Key] = kv.Value;
             return b;
         }
 
@@ -137,12 +143,18 @@ namespace Spheres
             TerrainPierceLeft = 0; Age = 0f; Color = Color.white;
             AlreadyHit.Clear();
             Data.Clear();
+            Values.Clear();
             dead = false;
+            pooled = false;
             checkedSpawnOverlap = false;
         }
 
         void Release()
         {
+            // Idempotent: a bullet killed while ClearAll runs (e.g. its explosion ends the round) must not enter the pool twice,
+            // or two later shots would share one Bullet.
+            if (pooled) return;
+            pooled = true;
             gameObject.SetActive(false);
             if (pool.Count < MaxPooled) pool.Push(this);
             else Destroy(gameObject);
@@ -201,7 +213,7 @@ namespace Spheres
         {
             Radius = Mathf.Max(0.02f, radius);
             if (visual != null) visual.localScale = Vector3.one * Mathf.Max(0.08f, Radius * 2f);
-            var trail = GetComponent<TrailRenderer>();
+            if (trail == null) trail = GetComponent<TrailRenderer>();
             if (trail != null) trail.startWidth = Mathf.Max(0.06f, Radius * 1.6f);
         }
 
@@ -268,8 +280,8 @@ namespace Spheres
                 int n = Physics.OverlapSphereNonAlloc(pos, Radius, overlapBuffer, CollisionMask, QueryTriggerInteraction.Ignore);
                 for (int i = 0; i < n && !dead; i++)
                 {
-                    var p = overlapBuffer[i].GetComponent<Player>();
-                    if (p == null || !p.IsAlive || (p == Owner && !CanHitOwner) || AlreadyHit.Contains(p)) continue;
+                    if (!overlapBuffer[i].TryGetComponent<Player>(out var p)) continue;
+                    if ( !p.IsAlive || (p == Owner && !CanHitOwner) || AlreadyHit.Contains(p)) continue;
                     var fake = new RaycastHit { point = pos, normal = -Velocity.normalized };
                     HandlePlayerHit(p, fake, ref pos);
                 }
@@ -362,8 +374,8 @@ namespace Spheres
                 var h = hitBuffer[i];
                 var col = h.collider;
                 if (col == null) continue;
-                var p = col.GetComponent<Player>();
-                if (p != null)
+                // TryGetComponent: unlike GetComponent it doesn't allocate in the editor when there's no Player (walls).
+                if (col.TryGetComponent<Player>(out var p))
                 {
                     if (!p.IsAlive) continue;
                     if (p == Owner && !CanHitOwner) continue;
@@ -409,9 +421,14 @@ namespace Spheres
             bool dealt = target.TakeDamage(info);
             if (dealt && Owner != null)
             {
-                var t = target;
-                Owner.ForEachEffect(e => e.OnBulletHitPlayer(this, t, info));
+                var fx = Owner.Effects;
+                for (int i = 0; i < fx.Count; i++)
+                {
+                    try { fx[i].OnBulletHitPlayer(this, target, info); }
+                    catch (Exception e) { Debug.LogException(e); }
+                }
             }
+            if (dead) return; // an on-hit effect (or the round ending) already removed this bullet
             Fx.Burst(hit.point, Color, 5, 5f, 0.1f, 0.3f);
 
             if (PierceLeft > 0)
@@ -436,7 +453,15 @@ namespace Spheres
                 return;
             }
             var block = hit.collider.GetComponent<BlockInfo>();
-            if (Owner != null) Owner.ForEachEffect(e => e.OnBulletHitTerrain(this, hit));
+            if (Owner != null)
+            {
+                var fx = Owner.Effects;
+                for (int i = 0; i < fx.Count; i++)
+                {
+                    try { fx[i].OnBulletHitTerrain(this, hit); }
+                    catch (Exception e) { Debug.LogException(e); }
+                }
+            }
             if (dead) return;
             var prop = hit.collider.GetComponentInParent<Prop>();
             if (prop != null)
@@ -459,7 +484,16 @@ namespace Spheres
                 Velocity = Vector3.Reflect(Velocity, hit.normal);
                 pos = hit.point + hit.normal * (Radius + 0.02f);
                 transform.position = pos;
-                if (Owner != null) Owner.ForEachEffect(e => e.OnBulletBounce(this, hit));
+                if (Owner != null)
+                {
+                    var fx = Owner.Effects;
+                    for (int i = 0; i < fx.Count; i++)
+                    {
+                        try { fx[i].OnBulletBounce(this, hit); }
+                        catch (Exception e) { Debug.LogException(e); }
+                    }
+                }
+                if (dead) return;
                 Fx.Burst(hit.point, Color, 3, 3f, 0.08f, 0.2f);
                 if (ExplosionRadius > 0f) Explosion.Create(hit.point + hit.normal * 0.1f, ExplosionRadius * 0.6f, Damage * 0.4f, Owner, Knockback, Color, false, null, this);
                 return;

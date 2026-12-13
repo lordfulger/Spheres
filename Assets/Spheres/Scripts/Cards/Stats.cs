@@ -109,8 +109,10 @@ namespace Spheres
 
         static string Num(float v)
         {
-            if (Mathf.Abs(v - Mathf.Round(v)) < 0.001f) return Mathf.RoundToInt(v).ToString();
-            return v.ToString("0.##");
+            // Invariant culture: card text must read "0.5", not "0,5", whatever the device locale is.
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (Mathf.Abs(v - Mathf.Round(v)) < 0.001f) return Mathf.RoundToInt(v).ToString(inv);
+            return v.ToString("0.##", inv);
         }
 
         /// <summary>Human readable text for a modifier plus whether it helps (+1), hurts (-1) or is neutral (0).</summary>
