@@ -278,13 +278,14 @@ namespace Spheres
 
         public override void OnBulletHitTerrain(Bullet bullet, RaycastHit hit)
         {
-            if (bullet.FromCombo) return;
+            if (bullet != null && bullet.FromCombo) return;
             if (Combo.Trigger == Keyword.Explosive || Combo.Trigger == Keyword.Giant) Fire(hit.point + hit.normal * 0.3f, null);
         }
 
         public override void OnBulletHitPlayer(Bullet bullet, Player target, DamageInfo info)
         {
-            if (bullet.FromCombo) return;
+            // bullet is null when CardSynergy procs this from a zap, thorns, shockwave...
+            if (bullet != null && bullet.FromCombo) return;
             switch (Combo.Trigger)
             {
                 case Keyword.Explosive:
@@ -296,10 +297,10 @@ namespace Spheres
                     Fire(target.Center, target);
                     break;
                 case Keyword.Pierce:
-                    if (bullet.PierceLeft >= 0 && bullet.AlreadyHit.Count >= 1) Fire(target.Center, target);
+                    if (bullet != null && bullet.PierceLeft >= 0 && bullet.AlreadyHit.Count >= 1) Fire(target.Center, target);
                     break;
                 case Keyword.Sniper:
-                    if ((bullet.Position - bullet.SpawnPosition).sqrMagnitude > 15f * 15f) Fire(target.Center, target);
+                    if (bullet != null && (bullet.Position - bullet.SpawnPosition).sqrMagnitude > 15f * 15f) Fire(target.Center, target);
                     break;
             }
         }
@@ -311,7 +312,7 @@ namespace Spheres
 
         public override void OnFire(Bullet bullet)
         {
-            if (bullet.FromCombo) return;
+            if (bullet == null || bullet.FromCombo) return;
             if (frenzy > 0f) Player.Weapon.CooldownBonus(0.35f);
             shots++;
             if (Combo.Trigger == Keyword.Rapid && shots % 4 == 0) Fire(bullet.Position, null);

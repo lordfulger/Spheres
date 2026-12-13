@@ -15,6 +15,11 @@ namespace Spheres
         public void CooldownBonus(float fraction) => Cooldown *= Mathf.Clamp01(1f - fraction);
         /// <summary>Total shots fired this round (used by some effects).</summary>
         public int ShotsFired;
+        /// <summary>
+        /// Id of the current trigger pull. Unlike <see cref="ShotsFired"/> it never resets (not even on a mid-round respawn),
+        /// so effects can tell "a bullet of a new pull" from "another bullet of the same pull" by comparing it.
+        /// </summary>
+        public int PullId { get; private set; }
 
         float reloadTimer, reloadDuration;
 
@@ -121,6 +126,8 @@ namespace Spheres
             right.Normalize();
             Vector3 up = Vector3.Cross(baseDir, right);
 
+            PullId++;
+            var effects = owner.Effects;
             for (int i = 0; i < count; i++)
             {
                 float yaw, pitch;
@@ -138,7 +145,11 @@ namespace Spheres
                 }
                 Vector3 dir = Quaternion.AngleAxis(yaw, up) * (Quaternion.AngleAxis(pitch, right) * baseDir);
                 var bullet = Bullet.Spawn(owner, muzzle, dir * speed);
-                owner.ForEachEffect(e => e.OnFire(bullet));
+                for (int e = 0; e < effects.Count && !bullet.IsDead; e++)
+                {
+                    try { effects[e].OnFire(bullet); }
+                    catch (System.Exception ex) { Debug.LogException(ex); }
+                }
                 GameEvents.RaiseBulletFired(owner, bullet);
                 // Favor the shooter: a remote player's bullet starts where it would be by the time they saw it fire.
                 if (!bullet.IsDead && owner.Input is Net.NetworkInput ni && ni.Rtt > 0.02f) bullet.Advance(Mathf.Min(ni.Rtt * 0.5f, 0.12f));

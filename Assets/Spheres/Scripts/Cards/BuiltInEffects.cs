@@ -238,8 +238,10 @@ namespace Spheres
 
         public override void OnFire(Bullet bullet)
         {
+            // Turret shots, guard bursts and reflected bullets aren't trigger pulls (and must not be re-boosted on every reflect).
+            if (CardSynergy.IsCardShot(bullet)) return;
             // OnFire runs per bullet; count trigger pulls instead.
-            int shot = Player.Weapon.ShotsFired;
+            int shot = Player.Weapon.PullId;
             if (shot != lastShot)
             {
                 lastShot = shot;

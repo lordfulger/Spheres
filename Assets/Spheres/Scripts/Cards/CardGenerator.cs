@@ -210,7 +210,7 @@ namespace Spheres
                 }
                 if (mods.Count == 0 && effect == null) continue;
 
-                string sig = (effect?.Id ?? "") + "|" + string.Join(",", mods.Select(m => (int)m.trait.Stat + ":" + m.tier + (m.boon ? "+" : "-")).OrderBy(x => x));
+                string sig = (effect?.Id ?? "") + "|" + string.Join(",", mods.Select(m => (int)m.trait.Stat + ":" + m.tier + (m.boon ? "+" : "-")).OrderBy(x => x, StringComparer.Ordinal));
                 if (!signatures.Add(sig)) continue;
 
                 float power = (effect?.Power ?? 0f) + mods.Sum(m => m.boon ? BoonPower[m.tier] : -BanePower[m.tier]);

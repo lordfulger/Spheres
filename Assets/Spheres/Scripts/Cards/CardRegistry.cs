@@ -96,14 +96,19 @@ namespace Spheres
                 // 1) roll a rarity (only among rarities that still have cards), 2) pick a card of that rarity.
                 var byRarity = pool.Where(c => c.WeightMultiplier > 0f).GroupBy(c => c.Rarity).ToList();
                 if (byRarity.Count == 0) break;
-                float total = byRarity.Sum(g => RarityWeight(g.Key));
+                // A rarity whose chance a mod set to 0 is never rolled (unless every remaining rarity is at 0).
+                var rollable = byRarity.Where(g => RarityWeight(g.Key) > 0f).ToList();
+                if (rollable.Count > 0) byRarity = rollable;
+                float total = byRarity.Sum(g => Mathf.Max(0f, RarityWeight(g.Key)));
                 float roll = Random.value * total;
                 var group = byRarity[byRarity.Count - 1];
-                foreach (var g in byRarity)
-                {
-                    roll -= RarityWeight(g.Key);
-                    if (roll <= 0f) { group = g; break; }
-                }
+                if (total <= 0f) group = byRarity[Random.Range(0, byRarity.Count)];
+                else
+                    foreach (var g in byRarity)
+                    {
+                        roll -= Mathf.Max(0f, RarityWeight(g.Key));
+                        if (roll <= 0f) { group = g; break; }
+                    }
                 float inner = group.Sum(c => c.WeightMultiplier);
                 float pick = Random.value * inner;
                 CardDefinition chosen = group.Last();
