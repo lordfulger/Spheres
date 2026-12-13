@@ -91,6 +91,13 @@ namespace Spheres
             }
             Instance = this;
             DontDestroyOnLoad(gameObject);
+            // Keep simulating when the window loses focus: otherwise an alt-tabbed host (or a second instance used
+            // for online testing) freezes mid-countdown for everyone.
+            if (!Application.isMobilePlatform) Application.runInBackground = true;
+            scoreboardStep = UpdateScoreboardKey;
+            voteInputStep = UpdateLocalVoteInput;
+            pauseStep = HandlePause;
+            cameraStep = UpdateOverviewCamera;
 
             Settings = MatchSettings.Load();
             Options.Current.Apply(false);
@@ -224,7 +231,12 @@ namespace Spheres
             Weather.Clear();
             EndTraining();
             EndParty();
-            if (NetClientMode) ClientExitMatch(GameState.MainMenu);
+            if (NetClientMode)
+            {
+                ClientExitMatch(GameState.MainMenu); // clears the match, restores settings and shows the menu
+                editorTestMap = null;
+                return;
+            }
             if (Net != null && Net.IsHosting && InMatch)
             {
                 // The host leaving a match returns everyone to the lobby.
@@ -309,14 +321,14 @@ namespace Spheres
             Settings.Validate();
             RoundsTarget = Mathf.Max(1, Settings.roundsToWin);
             endlessRun = false;
-            Settings.weatherSeed = UnityEngine.Random.Range(1, 1 << 30);
-            Weather.Active = true;
             string error = Settings.CheckPlayable();
             if (error != null)
             {
                 Debug.LogWarning("[Spheres] " + error);
                 return;
             }
+            Settings.weatherSeed = UnityEngine.Random.Range(1, 1 << 30);
+            Weather.Active = true;
             SaveSettings();
             if (State == GameState.Editor) Editor.Hide();
             ClearMatch();
@@ -360,7 +372,12 @@ namespace Spheres
         }
 
         /// <summary>Restart the match with identical settings.</summary>
-        public void Rematch() => StartMatch(editorTestMap);
+        public void Rematch()
+        {
+            // A daily challenge restarts with today's starting cards (StartMatch alone would drop them).
+            if (InDaily && !NetClientMode) { StartDaily(); return; }
+            StartMatch(editorTestMap);
+        }
 
         public void BackToEditor()
         {
@@ -379,6 +396,10 @@ namespace Spheres
         {
             Time.timeScale = 1f;
             Paused = false;
+            ShowOptionsOverlay = false;
+            StartingPickPhase = false;
+            rosterDirty = false;
+            pickDoneTimer = 0f;
             ResetModeState();
             Bullet.ClearAll();
             Fx.Clear();
@@ -492,14 +513,20 @@ namespace Spheres
         {
             RoundNumber++;
             if (RoundNumber > 1 || Map == null) LoadMapForRound(false);
-            AddLateJoiners();
+            // One failing subsystem must not leave the match stuck between rounds.
+            Safe("late joiners", AddLateJoiners);
+            if (rosterDirty)
+            {
+                rosterDirty = false;
+                if (Net != null && Net.IsHosting) Net.BroadcastFullSync();
+            }
             Bullet.ClearAll();
             Fx.Clear();
             Map.SetShrink(0f);
             SpawnPlayers();
             foreach (var p in Players) p.Frozen = true;
             RoundTime = 0f;
-            ModeRoundStart();
+            Safe("mode round start", ModeRoundStart);
             SetState(GameState.RoundIntro);
             GameEvents.RaiseRoundStarted(RoundNumber);
         }
@@ -714,7 +741,9 @@ namespace Spheres
                 }
             }
 
-            if (Picks.All(p => p.Done))
+            bool allDone = true;
+            foreach (var st in Picks) if (!st.Done) { allDone = false; break; }
+            if (allDone)
             {
                 pickDoneTimer += dt;
                 if (pickDoneTimer > 0.7f)
@@ -733,32 +762,61 @@ namespace Spheres
         {
             float udt = Time.unscaledDeltaTime;
             // Each subsystem is isolated: an error in one is logged (once) instead of stalling the match.
-            Safe("controllers", Controllers.Poll);
-            Safe("touch", TouchControls.Update);
-            Safe("rumble", Rumble.Update);
-            Safe("scoreboard", UpdateScoreboardKey);
-            Safe("map vote", UpdateLocalVoteInput);
-            Safe("achievements", () => Achievements.Tick(udt));
-            Safe("weather", () => Weather.Update(udt));
-            Safe("deck gear", () => DeckVisuals.Tick(udt));
-            Safe("steam", Spheres.Net.SteamIntegration.Update);
+            // The delegates are cached so this doesn't allocate every frame.
+            Safe("controllers", PollControllers);
+            Safe("touch", TouchUpdate);
+            Safe("rumble", RumbleUpdate);
+            Safe("scoreboard", scoreboardStep);
+            Safe("map vote", voteInputStep);
+            Safe("achievements", AchievementsTick, udt);
+            Safe("weather", WeatherTick, udt);
+            Safe("deck gear", DeckGearTick, udt);
+            Safe("steam", SteamUpdate);
             if (!launchJoinChecked && State == GameState.MainMenu)
             {
                 launchJoinChecked = true;
                 Safe("steam join", Spheres.Net.SteamIntegration.ProcessLaunchJoin);
                 Safe("workshop", Spheres.Net.SteamWorkshop.LoadSubscribed);
             }
-            Safe("pause", HandlePause);
+            Safe("pause", pauseStep);
             if (NetClientMode)
             {
                 StateTime += udt;
-                if (State == GameState.CardPick && !Paused) UpdateClientPicks(udt);
-                UpdateOverviewCamera(udt);
+                try { if (State == GameState.CardPick && !Paused) UpdateClientPicks(udt); }
+                catch (Exception e) { LogSafe("client picks", e); }
+                Safe("camera", cameraStep, udt);
                 UpdateCursor();
                 return;
             }
             if (!Paused) StateTime += udt;
 
+            // The match flow is guarded too, so a bad frame is logged instead of killing every later Update.
+            try { UpdateMatchFlow(udt); }
+            catch (Exception e) { LogSafe("match flow", e); }
+
+            Safe("camera", cameraStep, udt);
+            UpdateCursor();
+        }
+
+        static readonly Action PollControllers = Controllers.Poll;
+        static readonly Action TouchUpdate = TouchControls.Update;
+        static readonly Action RumbleUpdate = Rumble.Update;
+        static readonly Action SteamUpdate = Spheres.Net.SteamIntegration.Update;
+        static readonly Action<float> AchievementsTick = Achievements.Tick;
+        static readonly Action<float> WeatherTick = Weather.Update;
+        static readonly Action<float> DeckGearTick = DeckVisuals.Tick;
+        Action scoreboardStep, voteInputStep, pauseStep;
+        Action<float> cameraStep;
+
+        void Safe(string name, Action<float> action, float dt)
+        {
+            if (action == null) return;
+            try { action(dt); }
+            catch (Exception e) { LogSafe(name, e); }
+        }
+
+        void UpdateMatchFlow(float udt)
+        {
             switch (State)
             {
                 case GameState.RoundIntro:
@@ -788,9 +846,6 @@ namespace Spheres
                     if (!Paused) UpdatePicks(udt);
                     break;
             }
-
-            UpdateOverviewCamera(udt);
-            UpdateCursor();
         }
 
         void UpdateShrink()
@@ -805,7 +860,10 @@ namespace Spheres
         void CheckRoundOver()
         {
             if (ModeCheckRoundOver()) return;
-            var aliveTeams = Players.Where(p => p.IsAlive).Select(p => p.Team).Distinct().ToList();
+            var aliveTeams = aliveTeamsBuffer;
+            aliveTeams.Clear();
+            foreach (var p in Players)
+                if (p != null && p.IsAlive && !aliveTeams.Contains(p.Team)) aliveTeams.Add(p.Team);
             if (aliveTeams.Count <= 1)
             {
                 EndRound(aliveTeams.Count == 1 ? aliveTeams[0] : -1);
@@ -818,12 +876,16 @@ namespace Spheres
                 float bestHp = -1f;
                 foreach (int t in aliveTeams)
                 {
-                    float hp = Players.Where(p => p.Team == t && p.IsAlive).Sum(p => p.Health / Mathf.Max(1f, p.MaxHealth));
+                    float hp = 0f;
+                    foreach (var p in Players)
+                        if (p != null && p.Team == t && p.IsAlive) hp += p.Health / Mathf.Max(1f, p.MaxHealth);
                     if (hp > bestHp) { bestHp = hp; best = t; }
                 }
                 EndRound(best);
             }
         }
+
+        readonly List<int> aliveTeamsBuffer = new List<int>();
 
         void HandlePause()
         {
@@ -847,11 +909,14 @@ namespace Spheres
         /// <summary>Run a per-frame subsystem; log its first exception instead of breaking the frame.</summary>
         void Safe(string name, System.Action action)
         {
+            if (action == null) return;
             try { action(); }
-            catch (System.Exception e)
-            {
-                if (safeLogged.Add(name + e.GetType().Name)) Debug.LogError("[Spheres] Error in " + name + " (logged once): " + e);
-            }
+            catch (System.Exception e) { LogSafe(name, e); }
+        }
+
+        void LogSafe(string name, Exception e)
+        {
+            if (safeLogged.Add(name + e.GetType().Name)) Debug.LogError("[Spheres] Error in " + name + " (logged once): " + e);
         }
 
         /// <summary>True while a local player holds the scoreboard button (Tab / View).</summary>
@@ -890,6 +955,7 @@ namespace Spheres
         {
             if (!InMatch) paused = false;
             Paused = paused;
+            if (!paused) ShowOptionsOverlay = false; // the next pause opens the pause menu, not a stale options overlay
             if (NetClientMode) return; // a client's pause menu is only a local overlay
             if (paused) Time.timeScale = 0f;
             else Time.timeScale = State == GameState.RoundEnd && StateTime < 0.9f ? 0.35f : 1f;
@@ -915,13 +981,11 @@ namespace Spheres
             if (InMatch)
             {
                 // Follow the action in spectator mode.
-                var alive = Players.Where(p => p.IsAlive).ToList();
-                if (alive.Count > 0)
-                {
-                    Vector3 avg = Vector3.zero;
-                    foreach (var p in alive) avg += p.Center;
-                    focus = Vector3.Lerp(focus, avg / alive.Count, 0.5f);
-                }
+                Vector3 avg = Vector3.zero;
+                int alive = 0;
+                foreach (var p in Players)
+                    if (p != null && p.IsAlive) { avg += p.Center; alive++; }
+                if (alive > 0) focus = Vector3.Lerp(focus, avg / alive, 0.5f);
             }
             Vector3 offset = Quaternion.Euler(28f, orbitAngle, 0f) * new Vector3(0f, 0f, -radius);
             var target = focus + offset;
@@ -933,8 +997,11 @@ namespace Spheres
         {
             if (State == GameState.Editor) return;
             bool fighting = State == GameState.RoundIntro || State == GameState.Fighting || State == GameState.RoundEnd;
-            bool keyboardHuman = Players.Any(p => p.Input is HumanInput h && h.IsKeyboard);
-            bool lockIt = fighting && keyboardHuman && !Paused && !ScoreboardOpen && Application.isFocused;
+            bool keyboardHuman = false;
+            foreach (var p in Players)
+                if (p != null && p.Input is HumanInput h && h.IsKeyboard) { keyboardHuman = true; break; }
+            // Phones never lock the cursor (touch input).
+            bool lockIt = fighting && keyboardHuman && !Paused && !ScoreboardOpen && Application.isFocused && !Application.isMobilePlatform;
             var mode = lockIt ? CursorLockMode.Locked : CursorLockMode.None;
             if (Cursor.lockState != mode) Cursor.lockState = mode;
             Cursor.visible = !lockIt;
@@ -1086,8 +1153,12 @@ namespace Spheres
                     p.Input = bot;
                     p.Slot.control = ControlType.Bot;
                     p.DisplayName += " (bot)";
+                    rosterDirty = true; // clients get the new name with a full sync at the next round start
                 }
             }
         }
+
+        /// <summary>Host: the roster changed mid-round (e.g. a bot took over); resync clients when the next round starts.</summary>
+        bool rosterDirty;
     }
 }

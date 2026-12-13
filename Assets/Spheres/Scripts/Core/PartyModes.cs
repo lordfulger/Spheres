@@ -12,6 +12,8 @@ namespace Spheres
     public partial class GameManager
     {
         MatchSettings partyBackup;
+        /// <summary>Results are recorded once per daily run / tournament duel (Keep Going or a restart can end a match again).</summary>
+        bool dailyRecorded, duelReported;
 
         public bool InDaily { get; private set; }
         public Tournament Bracket { get; private set; }
@@ -52,7 +54,9 @@ namespace Spheres
             partyBackup = Settings;
             Settings = t;
             InDaily = true;
+            dailyRecorded = false;
             StartMatch();
+            if (!InMatch) { EndParty(); return; } // couldn't start: restore the player's own rules
             // Everyone starts with today's cards.
             foreach (var p in Players)
                 foreach (var id in d.StartingCards)
@@ -65,7 +69,8 @@ namespace Spheres
 
         void RecordDaily()
         {
-            if (!InDaily) return;
+            if (!InDaily || dailyRecorded) return;
+            dailyRecorded = true;
             var me = Players.FirstOrDefault(p => p.Input is HumanInput);
             if (me == null) return;
             DailyChallenge.Record(TeamScores[me.HomeTeam], me.Kills, MatchWinner == me.HomeTeam);
@@ -84,6 +89,11 @@ namespace Spheres
             Settings = partyBackup.Clone();
             Bracket = new Tournament(entrants);
             NextTournamentMatch();
+            if (!InMatch)
+            {
+                EndParty();
+                return "Couldn't start the tournament match.";
+            }
             return null;
         }
 
@@ -105,15 +115,18 @@ namespace Spheres
             t.slots.Add(a);
             t.slots.Add(c);
             if (t.mode == GameMode.Boss || t.mode == GameMode.Practice || t.mode == GameMode.Infection) t.mode = GameMode.Elimination;
+            duelReported = false;
             StartMatch();
             SpheresHud.ShowBanner(b.RoundName + ":  " + a.name + "  vs  " + c.name, new Color(1f, 0.85f, 0.3f));
         }
 
         void RecordTournament()
         {
-            if (Bracket == null || MatchWinner < 0) return;
+            if (Bracket == null || MatchWinner < 0 || duelReported) return;
             var winner = Players.FirstOrDefault(p => p.HomeTeam == MatchWinner);
-            if (winner != null) Bracket.Report(winner.DisplayName);
+            if (winner == null) return;
+            duelReported = true; // a restarted duel must not report again (it would advance the bracket twice)
+            Bracket.Report(winner.Slot != null && !string.IsNullOrEmpty(winner.Slot.name) ? winner.Slot.name : winner.DisplayName);
         }
 
         void OnPartyMatchEnded(int winner)

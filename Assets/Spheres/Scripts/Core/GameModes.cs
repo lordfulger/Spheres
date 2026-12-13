@@ -92,6 +92,7 @@ namespace Spheres
             Physics.SyncTransforms();
             HillCenter = Physics.Raycast(new Vector3(b.center.x, b.max.y - 0.5f, b.center.z), Vector3.down, out var hit, b.size.y, Bullet.CollisionMask, QueryTriggerInteraction.Ignore)
                 ? hit.point : b.center;
+            if (hillMaterial != null) Destroy(hillMaterial); // a new hill (and material) is built every round
             hillMaterial = Mats.GlowAvailable ? Mats.NewGlow(new Color(1f, 1f, 1f, 0.25f), 2f, 0.8f) : Mats.NewTransparent(new Color(1f, 1f, 1f, 0.25f));
             hillVisual = Prim.Sphere("Hill", Map.transform, HillCenter, 1f, hillMaterial);
             hillVisual.transform.localScale = new Vector3(HillRadius * 2f, 0.4f, HillRadius * 2f);
@@ -109,7 +110,7 @@ namespace Spheres
                 case GameMode.Deathmatch:
                     for (int t = 0; t < Teams.Max; t++)
                         if (RoundKills[t] >= Settings.killsToWinRound) { EndRound(t); return true; }
-                    return CheckTimeLimitByScore(RoundKills.Select(k => (float)k).ToArray());
+                    return CheckTimeLimitByScore(KillsAsScore());
                 case GameMode.KingOfTheHill:
                     for (int t = 0; t < Teams.Max; t++)
                         if (HillProgress[t] >= Settings.hillSeconds) { EndRound(t); return true; }
@@ -121,12 +122,21 @@ namespace Spheres
                 case GameMode.SphereBall:
                     for (int t = 0; t < Teams.Max; t++)
                         if (RoundKills[t] >= Settings.goalsToWinRound) { EndRound(t); return true; }
-                    return CheckTimeLimitByScore(RoundKills.Select(k => (float)k).ToArray());
+                    return CheckTimeLimitByScore(KillsAsScore());
                 case GameMode.Infection:
                     return InfectionRoundOver();
                 default:
                     return false;
             }
+        }
+
+        readonly float[] scoreBuffer = new float[Teams.Max];
+
+        /// <summary>RoundKills as floats, without allocating every frame.</summary>
+        float[] KillsAsScore()
+        {
+            for (int i = 0; i < Teams.Max; i++) scoreBuffer[i] = RoundKills[i];
+            return scoreBuffer;
         }
 
         bool CheckTimeLimitByScore(float[] score)
@@ -184,10 +194,16 @@ namespace Spheres
 
         void UpdateHill(float dt)
         {
-            var inside = Players.Where(p => p.IsAlive &&
-                new Vector2(p.transform.position.x - HillCenter.x, p.transform.position.z - HillCenter.z).sqrMagnitude <= HillRadius * HillRadius &&
-                Mathf.Abs(p.transform.position.y - HillCenter.y) < 3f).Select(p => p.Team).Distinct().ToList();
-            HillHolder = inside.Count == 1 ? inside[0] : inside.Count > 1 ? -2 : -1;
+            int holder = -1;
+            foreach (var p in Players)
+            {
+                if (p == null || !p.IsAlive) continue;
+                var pos = p.transform.position;
+                if (new Vector2(pos.x - HillCenter.x, pos.z - HillCenter.z).sqrMagnitude > HillRadius * HillRadius || Mathf.Abs(pos.y - HillCenter.y) >= 3f) continue;
+                if (holder == -1) holder = p.Team;
+                else if (holder != p.Team) { holder = -2; break; }
+            }
+            HillHolder = holder;
             if (HillHolder >= 0) HillProgress[HillHolder] += dt;
             UpdateHillVisual();
         }
@@ -243,6 +259,13 @@ namespace Spheres
             OrbCarrier = null;
             ModeProp = null;
             Boss = null;
+            lastSurvivor = null;
+            goalCooldown = 0f;
+            orbPickupBlock = 0f;
+            HillHolder = -1;
+            System.Array.Clear(RoundKills, 0, RoundKills.Length);
+            System.Array.Clear(HillProgress, 0, HillProgress.Length);
+            ClearMapVote(); // a ballot left over from an abandoned match would otherwise pick the next match's map
         }
 
         bool practiceSelectPrev;
@@ -261,7 +284,9 @@ namespace Spheres
             {
                 if (!Settings.slots.Contains(slot)) continue; // left again before the round started
                 int index = Players.Count == 0 ? 0 : Players.Max(p => p.Index) + 1;
-                var p = Player.Create(slot.Clone(), index, new Net.NetworkInput(slot.netOwner));
+                var copy = slot.Clone();
+                if (Mode == GameMode.Boss) copy.team = 0; // late joiners fight the boss with everyone else
+                var p = Player.Create(copy, index, new Net.NetworkInput(slot.netOwner));
                 Players.Add(p);
             }
             lateJoiners.Clear();
@@ -292,8 +317,10 @@ namespace Spheres
             t.mapRotation = MapRotation.Fixed;
             trainingBackup = Settings;
             Settings = t;
+            Tutorial?.Dispose();
             Tutorial = new Tutorial();
             StartMatch();
+            if (!InMatch) EndTraining(); // couldn't start: don't leave the practice rules active in the menu
         }
 
         void EndTraining()
@@ -302,6 +329,7 @@ namespace Spheres
             trainingBackup.CopyPreferencesFrom(Settings);
             Settings = trainingBackup;
             trainingBackup = null;
+            Tutorial?.Dispose();
             Tutorial = null;
         }
 
@@ -363,6 +391,9 @@ namespace Spheres
             Steps.Add(new Step { Title = "Take a card", Hint = "Press C (or Y / Triangle) to open the card picker", Done = p => p.Cards.Count >= 1 });
             GameEvents.DamageBlocked += OnBlocked;
         }
+
+        /// <summary>Stop listening for events (training ended before the tutorial was completed).</summary>
+        public void Dispose() => GameEvents.DamageBlocked -= OnBlocked;
 
         void OnBlocked(Player p, DamageInfo info)
         {

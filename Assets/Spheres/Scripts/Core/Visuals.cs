@@ -252,17 +252,21 @@ namespace Spheres
         float t;
         Material mat;
 
-        void Start()
+        /// <summary>Build the pulse's own material right away (so it never renders a frame with a placeholder).</summary>
+        internal void Init()
         {
+            if (mat != null) return;
             mat = Glow ? Mats.NewGlow(Color, GlowIntensity, 1.2f) : Mats.NewTransparent(Color);
             GetComponent<Renderer>().sharedMaterial = mat;
             transform.localScale = Vector3.one * From;
         }
 
+        void Start() => Init();
+
         void Update()
         {
             t += Time.deltaTime;
-            float k = Mathf.Clamp01(t / Life);
+            float k = Mathf.Clamp01(t / Mathf.Max(0.001f, Life));
             transform.localScale = Vector3.one * Mathf.Lerp(From, To, 1f - (1f - k) * (1f - k));
             var c = Color;
             c.a *= 1f - k;
@@ -285,18 +289,21 @@ namespace Spheres
         float t, start;
         Material mat;
 
-        void Start()
+        internal void Init()
         {
+            if (mat != null) return;
             mat = Mats.NewTransparent(Color);
             GetComponent<Renderer>().sharedMaterial = mat;
             start = transform.localScale.x;
         }
 
+        void Start() => Init();
+
         void Update()
         {
             float dt = Time.deltaTime;
             t += dt;
-            float k = Mathf.Clamp01(t / Life);
+            float k = Mathf.Clamp01(t / Mathf.Max(0.001f, Life));
             transform.position += Velocity * dt;
             Velocity *= 1f - dt * 1.2f;
             transform.localScale = Vector3.one * (start + Growth * Mathf.Sqrt(k));
@@ -342,6 +349,27 @@ namespace Spheres
         {
             Seconds -= Time.deltaTime;
             if (Seconds <= 0f) Destroy(gameObject);
+        }
+    }
+
+    /// <summary>Destroys a runtime-created material and/or mesh together with its GameObject (prevents asset leaks).</summary>
+    public class OwnedAssets : MonoBehaviour
+    {
+        public Material Material;
+        public Mesh Mesh;
+
+        public static void Attach(GameObject go, Material material, Mesh mesh = null)
+        {
+            if (go == null) return;
+            var o = go.AddComponent<OwnedAssets>();
+            o.Material = material;
+            o.Mesh = mesh;
+        }
+
+        void OnDestroy()
+        {
+            if (Material != null) Destroy(Material);
+            if (Mesh != null) Destroy(Mesh);
         }
     }
 
@@ -438,7 +466,8 @@ namespace Spheres
         public static void Pulse(Vector3 pos, Color color, float fromDiameter, float toDiameter, float life, bool glow, float intensity = 2.5f)
         {
             if (Mirror) Net.NetSession.Instance.MirrorPulse(pos, color, fromDiameter, toDiameter, life, glow, intensity);
-            var go = Prim.Sphere("pulse", Root, pos, fromDiameter, Mats.Transparent(color));
+            // The pulse makes its own (fading) material; no shared per-color material needed.
+            var go = Prim.Sphere("pulse", Root, pos, fromDiameter, null);
             var p = go.AddComponent<FxPulse>();
             p.Glow = glow;
             p.GlowIntensity = intensity;
@@ -446,6 +475,7 @@ namespace Spheres
             p.To = toDiameter;
             p.Life = life;
             p.Color = color;
+            p.Init();
         }
 
         public static void Line(Vector3 a, Vector3 b, Color color, float width = 0.08f, float life = 0.2f)
@@ -501,6 +531,7 @@ namespace Spheres
                 mat.renderQueue = 2990;
                 var go = Prim.Create(Quad, "decal", Root, Vector3.zero, Vector3.one, mat);
                 go.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                OwnedAssets.Attach(go, mat); // each decal recolors its own material; free it when Fx.Clear destroys the root
                 t = go.transform;
                 decals.Add(t);
             }
@@ -521,12 +552,13 @@ namespace Spheres
             if (Mirror) Net.NetSession.Instance.MirrorSmoke(pos, count, size, color);
             for (int i = 0; i < count; i++)
             {
-                var go = Prim.Sphere("smoke", Root, pos + Random.insideUnitSphere * size * 0.6f, size * Random.Range(0.6f, 1.1f), Mats.Transparent(color));
+                var go = Prim.Sphere("smoke", Root, pos + Random.insideUnitSphere * size * 0.6f, size * Random.Range(0.6f, 1.1f), null);
                 var s = go.AddComponent<FxSmoke>();
                 s.Color = color;
                 s.Velocity = Vector3.up * Random.Range(0.8f, 2.2f) + Random.insideUnitSphere * 1.2f;
                 s.Life = Random.Range(1.2f, 2.2f);
                 s.Growth = size * Random.Range(0.8f, 1.6f);
+                s.Init();
             }
         }
 

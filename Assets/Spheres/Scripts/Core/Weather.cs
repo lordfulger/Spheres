@@ -165,6 +165,7 @@ namespace Spheres
             mat.mainTexture = Looks.Glow;
             r.sharedMaterial = mat;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            OwnedAssets.Attach(go, mat); // weather is rebuilt with every map
             if (streaks)
             {
                 r.renderMode = ParticleSystemRenderMode.Stretch;
@@ -206,10 +207,12 @@ namespace Spheres
             fxRoot = null;
             FogDensity = 1f;
             flash = 0f;
+            sunBaseNow = sunBase;
             if (sun != null) { sun.intensity = sunBase; sun.color = sunColorBase; sun.transform.rotation = Quaternion.Euler(52f, -35f, 0f); }
             RenderSettings.ambientSkyColor = new Color(0.55f, 0.6f, 0.75f);
             RenderSettings.ambientEquatorColor = new Color(0.36f, 0.38f, 0.46f);
             Current = WeatherKind.Clear;
+            CurrentTime = TimeOfDay.MapDefault;
         }
 
         public static string Name(WeatherKind w) => w == WeatherKind.Random ? "Random" : w.ToString();

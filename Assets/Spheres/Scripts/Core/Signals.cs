@@ -38,7 +38,7 @@ namespace Spheres
             hooked = true;
             GameEvents.PlayerDied += OnDied;
             GameEvents.MatchEnded += OnMatchEnded;
-            GameEvents.RoundStarted += _ => Active.Clear();
+            GameEvents.RoundStarted += _ => { Active.Clear(); cooldown.Clear(); }; // also drops destroyed players' keys
         }
 
         // ------------------------------------------------------------------ sending

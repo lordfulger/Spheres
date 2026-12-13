@@ -23,6 +23,8 @@ namespace Spheres
         static float lastToast = -100f;
         static int reportsThisSession;
         static readonly Queue<string> recent = new Queue<string>();
+        /// <summary>System details, read once on the main thread (reports can be written from any thread).</summary>
+        static string header = "";
 
         public static void Init()
         {
@@ -34,6 +36,8 @@ namespace Spheres
                 Array.Sort(old);
                 for (int i = 0; i < old.Length - 9; i++) File.Delete(old[i]);
                 CurrentLog = Path.Combine(Folder, "session-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+                header = "Version: " + SpheresAPI.GameVersion + "  Platform: " + Application.platform + "  OS: " + SystemInfo.operatingSystem + "\n" +
+                         "GPU: " + SystemInfo.graphicsDeviceName + "  RAM: " + SystemInfo.systemMemorySize + " MB";
                 writer = new StreamWriter(CurrentLog, false, Encoding.UTF8) { AutoFlush = true };
                 writer.WriteLine("Spheres " + SpheresAPI.GameVersion + " | " + Application.platform + " | " + SystemInfo.operatingSystem + " | " +
                                  SystemInfo.graphicsDeviceName + " | " + SystemInfo.systemMemorySize + " MB");
@@ -69,9 +73,11 @@ namespace Spheres
                 reportsThisSession++;
                 var sb = new StringBuilder();
                 sb.AppendLine("Spheres crash report " + DateTime.Now.ToString("u"));
-                sb.AppendLine("Version: " + SpheresAPI.GameVersion + "  Platform: " + Application.platform + "  OS: " + SystemInfo.operatingSystem);
-                sb.AppendLine("GPU: " + SystemInfo.graphicsDeviceName + "  RAM: " + SystemInfo.systemMemorySize + " MB");
-                sb.AppendLine("Mods: " + string.Join(", ", SpheresAPI.Mods.Count > 0 ? ModNames() : new[] { "none" }));
+                sb.AppendLine(header);
+                string mods;
+                try { mods = string.Join(", ", SpheresAPI.Mods.Count > 0 ? ModNames() : new[] { "none" }); }
+                catch (Exception) { mods = "?"; } // the list may be changing on the main thread
+                sb.AppendLine("Mods: " + mods);
                 sb.AppendLine();
                 sb.AppendLine(message);
                 sb.AppendLine(stack);
@@ -110,7 +116,7 @@ namespace Spheres
                     downloadHandler = new DownloadHandlerBuffer(),
                 };
                 req.SetRequestHeader("Content-Type", "application/json");
-                req.SendWebRequest();
+                req.SendWebRequest().completed += _ => req.Dispose(); // free the native request when done
             }
             catch (Exception) { }
         }
