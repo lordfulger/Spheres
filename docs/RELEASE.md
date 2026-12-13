@@ -44,6 +44,9 @@ Two numbers control compatibility. Both live in code:
       development builds with the same version string from connecting to each other with mismatched code.
 - [ ] CI copies `GameVersion` into `PlayerSettings.bundleVersion`. For local builds, set
       **Player > Version** to the same value (macOS shows it in Finder; Windows shows it in file properties).
+      **Spheres > Publish Update** only bumps **Player > Version** (the number the auto-updater compares and the
+      main menu shows). It does not touch `GameVersion`, so a quick fix release can still play online with the
+      previous one; bump `GameVersion` yourself when old and new builds must not meet online.
 - [ ] Write release notes (what changed, known issues, whether mods need updating).
 - [ ] Tag the release commit: `git tag v0.2.0 && git push origin v0.2.0`.
 

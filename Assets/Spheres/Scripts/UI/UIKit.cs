@@ -205,6 +205,14 @@ namespace Spheres
         {
             if (!initialized) Init();
             counter = 0;
+            if (Input.touchCount > 0 && Input.GetTouch(0).phase == TouchPhase.Began) { fingerScrolled = false; fingerDrag = 0f; }
+            if (fingerScrolled && Event.current.type == EventType.MouseUp)
+            {
+                // The release that ends a finger scroll: swallow it so the button under the finger doesn't fire.
+                fingerScrolled = false;
+                GUIUtility.hotControl = 0;
+                Event.current.Use();
+            }
             if (Event.current.type == EventType.Repaint && Time.frameCount != frame)
             {
                 frame = Time.frameCount;
@@ -227,7 +235,10 @@ namespace Spheres
             GUI.matrix = Matrix4x4.Scale(new Vector3(Scale, Scale, 1f));
         }
 
-        /// <summary>Converts a pixel rect (GUI space, top-left origin) to virtual units.</summary>
+        // A finger that scrolled a list must not also "click" the button it lifted off (touches arrive as mouse events).
+        static bool fingerScrolled;
+        static float fingerDrag;
+
         /// <summary>
         /// GUI.BeginScrollView that can also be dragged with a finger (phones have no scroll wheel).
         /// End it with GUI.EndScrollView as usual.
@@ -243,6 +254,8 @@ namespace Spheres
                     Vector2 was = GUIUtility.ScreenToGUIPoint(new Vector2(t.position.x - t.deltaPosition.x, Screen.height - (t.position.y - t.deltaPosition.y)));
                     if (view.Contains(was))
                     {
+                        fingerDrag += (now - was).magnitude;
+                        if (fingerDrag > 12f) fingerScrolled = true;
                         scroll -= now - was;
                         scroll.x = Mathf.Clamp(scroll.x, 0f, Mathf.Max(0f, content.width - view.width));
                         scroll.y = Mathf.Clamp(scroll.y, 0f, Mathf.Max(0f, content.height - view.height));
@@ -252,6 +265,7 @@ namespace Spheres
             return GUI.BeginScrollView(view, scroll, content);
         }
 
+        /// <summary>Converts a pixel rect (GUI space, top-left origin) to virtual units.</summary>
         public static Rect FromPixels(Rect r) => new Rect(r.x / Scale, r.y / Scale, r.width / Scale, r.height / Scale);
 
         public static Vector2 MouseVirtual => Event.current != null ? Event.current.mousePosition : Vector2.zero;
@@ -384,8 +398,40 @@ namespace Spheres
 
         // ------------------------------------------------------------------ cards
 
-        /// <summary>Draws a card. Returns its stat/description layout height.</summary>
         static GUIStyle cardTitle, cardTitleSmall, cardDesc, cardDescSmall, cardStat, cardStatSmall, cardCaption, cardPill;
+
+        /// <summary>Per-card text worked out once (cards are drawn several times a frame on the pick screen).</summary>
+        sealed class CardText
+        {
+            public string Rarity, Keywords;
+            public float PillW = -1f, DescForW = -1f, DescH;
+            public bool DescSmall;
+            public string[] Mods;
+            public int[] Polarity;
+        }
+
+        static readonly Dictionary<CardDefinition, CardText> cardTexts = new Dictionary<CardDefinition, CardText>();
+        static readonly GUIContent tempContent = new GUIContent();
+        static bool cardTextHooked;
+
+        static CardText TextOf(CardDefinition c)
+        {
+            if (!cardTextHooked) { cardTextHooked = true; Loc.Changed += () => cardTexts.Clear(); }
+            if (cardTexts.TryGetValue(c, out var t) && t.Mods.Length == c.Modifiers.Count) return t;
+            if (cardTexts.Count > 2048) cardTexts.Clear();
+            t = new CardText { Rarity = CardDefinition.RarityName(c), Mods = new string[c.Modifiers.Count], Polarity = new int[c.Modifiers.Count] };
+            for (int i = 0; i < c.Modifiers.Count; i++) t.Mods[i] = StatInfo.Format(c.Modifiers[i], out t.Polarity[i]);
+            var kws = Combos.Of(c);
+            t.Keywords = kws.Length > 0 ? string.Join("  ·  ", kws) : "";
+            cardTexts[c] = t;
+            return t;
+        }
+
+        static GUIContent Temp(string text)
+        {
+            tempContent.text = text;
+            return tempContent;
+        }
 
         /// <summary>
         /// A card: rarity-colored frame (silver / green / blue / gold, purple for curses) with a cartoon of what it
@@ -406,6 +452,7 @@ namespace Spheres
                 cardPill = new GUIStyle(SmallCenter) { fontSize = 11, fontStyle = FontStyle.Bold };
             }
             bool small = r.width < 170f;
+            var ct = TextOf(c);
             var rc = CardDefinition.FrameColor(c);
             float t = Time.unscaledTime;
             bool rare = c.Rarity >= Rarity.Rare && !c.IsCurse, legendary = c.Rarity == Rarity.Legendary && !c.IsCurse;
@@ -473,31 +520,39 @@ namespace Spheres
             y = art.yMax + 6f;
 
             // Rarity pill.
-            string rn = CardDefinition.RarityName(c);
-            float pw = cardPill.CalcSize(new GUIContent(rn)).x + 18f;
+            string rn = ct.Rarity;
+            if (ct.PillW < 0f) ct.PillW = cardPill.CalcSize(Temp(Loc.T(rn))).x + 18f;
+            float pw = ct.PillW;
             var pill = new Rect(r.center.x - pw * 0.5f, y, pw, 17f);
             Fill(pill, new Color(rc.r, rc.g, rc.b, 0.9f * alpha));
             Text(pill, rn, cardPill, new Color(0.06f, 0.06f, 0.09f, alpha));
             y = pill.yMax + 4f;
             // Keywords: any two in your deck form a combo.
-            var kws = Combos.Of(c);
-            if (Combos.Enabled && kws.Length > 0 && !small)
+            if (Combos.Enabled && ct.Keywords.Length > 0 && !small)
             {
-                Text(new Rect(inner.x + 4f, y, inner.width - 8f, 15f), string.Join("  ·  ", kws), cardPill, new Color(1f, 0.85f, 0.4f, 0.85f * alpha));
+                Text(new Rect(inner.x + 4f, y, inner.width - 8f, 15f), ct.Keywords, cardPill, new Color(1f, 0.85f, 0.4f, 0.85f * alpha));
                 y += 15f;
             }
             y += 2f;
 
             // Description and stats.
             var desc = small ? cardDescSmall : cardDesc;
-            float descH = desc.CalcHeight(new GUIContent(c.Description), inner.width - pad * 2f);
+            float descW = inner.width - pad * 2f;
+            if (ct.DescForW != descW || ct.DescSmall != small)
+            {
+                ct.DescForW = descW;
+                ct.DescSmall = small;
+                ct.DescH = desc.CalcHeight(Temp(Loc.T(c.Description)), descW);
+            }
+            float descH = ct.DescH;
             Text(new Rect(inner.x + pad, y, inner.width - pad * 2f, descH), c.Description, desc, new Color(0.93f, 0.94f, 0.98f, alpha));
             y += descH + 6f;
             var stat = small ? cardStatSmall : cardStat;
-            foreach (var mod in c.Modifiers)
+            for (int mi = 0; mi < ct.Mods.Length; mi++)
             {
                 if (y > inner.yMax - 22f) break;
-                string text = StatInfo.Format(mod, out int polarity);
+                string text = ct.Mods[mi];
+                int polarity = ct.Polarity[mi];
                 Color col = polarity > 0 ? Good : polarity < 0 ? Bad : Muted;
                 col.a = alpha;
                 Text(new Rect(inner.x + pad, y, inner.width - pad * 2f, 18f), text, stat, col);

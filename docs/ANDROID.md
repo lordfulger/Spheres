@@ -29,12 +29,13 @@ The version number must go up for Android to accept an update. Spheres > Publish
 - **JUMP, BLOCK and R (reload):** next to FIRE.
 - **TAB:** scoreboard and stats, at the top.
 - **II:** pause, at the top. The phone's Back button pauses too.
-- **Menus:** tap to press buttons, and drag with a finger to scroll lists.
+- **Menus:** tap to press buttons, and drag with a finger to scroll lists. Lifting your finger after a scroll doesn't press the button under it.
+- **Card picks:** tap a card to raise it and read it, then tap it again to pick it.
 - **Controllers:** Bluetooth gamepads work too, and Bluetooth keyboards work like on a PC.
 
 ## Differences from PC
 
-- **Code mods:** BepInEx mods don't work on Android. JSON card and map mods still do.
+- **Code mods:** BepInEx mods don't work on Android. JSON card and map mods still do: copy the files into `Android/data/<app id>/files/Content` on the phone (connect it to a PC by USB), then restart the game or press **Reload content** on the Mods screen.
 - **Steam and Workshop:** not available, since Steam is PC-only.
 - **Online play:** works with PC players. Join by IP like on PC. Phone data usually can't host, so let a PC or a phone on Wi-Fi host.
 - **Map editor:** it opens, but it's built for mouse and keyboard.

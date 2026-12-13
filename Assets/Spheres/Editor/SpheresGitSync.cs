@@ -137,8 +137,10 @@ namespace Spheres.EditorTools
                 psi.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
                 using (var p = Process.Start(psi))
                 {
+                    // Read stderr on another thread: reading both streams in turn can deadlock once one pipe fills up.
+                    var errTask = p.StandardError.ReadToEndAsync();
                     string o = p.StandardOutput.ReadToEnd();
-                    string e = p.StandardError.ReadToEnd();
+                    string e = errTask.Wait(60000) ? errTask.Result : "";
                     if (!p.WaitForExit(60000)) { try { p.Kill(); } catch (Exception) { } output = "timed out"; return -1; }
                     output = (o + "\n" + e).Trim();
                     return p.ExitCode;

@@ -13,6 +13,7 @@ namespace Spheres
         static bool captureSecondary;
         static int captureFrame;
         static int pendingResolution = int.MinValue, pendingWindowMode = -1;
+        static float contentHeight = 900f;
 
         static readonly GameAction[] actions = (GameAction[])Enum.GetValues(typeof(GameAction));
         static readonly PadButton[] padButtons = (PadButton[])Enum.GetValues(typeof(PadButton));
@@ -37,7 +38,8 @@ namespace Spheres
                 }
 
             var view = new Rect(panel.x + 16f, panel.y + 110f, W - 32f, H - 190f);
-            var content = new Rect(0f, 0f, view.width - 20f, 900f);
+            // Sized to what the tab drew last frame (the Controls tab is taller than 900).
+            var content = new Rect(0f, 0f, view.width - 20f, Mathf.Max(view.height, contentHeight));
             scroll = UIKit.ScrollView(view, scroll, content);
             float y = 6f;
             Rect Row(float h = 36f) { var r = new Rect(8f, y, content.width - 16f, h); y += h + 6f; return r; }
@@ -139,6 +141,7 @@ namespace Spheres
                     UIKit.Text(Row(24f), "Team color changes apply from the next match.", UIKit.Small, UIKit.Muted);
                     break;
             }
+            contentHeight = y + 12f;
             GUI.EndScrollView();
 
             float by = panel.yMax - 64f;

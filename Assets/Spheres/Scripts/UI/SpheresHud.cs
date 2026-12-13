@@ -7,7 +7,7 @@ namespace Spheres
     /// <summary>In-match UI: per-viewport HUDs, card picking, scoreboard, banners, kill feed.</summary>
     public static class SpheresHud
     {
-        struct DamageNumber { public Vector3 Pos; public float Amount; public Color Color; public float Time; }
+        struct DamageNumber { public Vector3 Pos; public float Amount; public Color Color; public float Time; public string Text; }
         struct FeedEntry { public string Text; public float Time; }
 
         static readonly List<DamageNumber> damageNumbers = new List<DamageNumber>();
@@ -19,7 +19,7 @@ namespace Spheres
             if (amount < 0.5f) return;
             if (!Options.Current.damageNumbers) { if (Net.NetSession.Mirroring) Net.NetSession.Instance.MirrorDamageNumber(pos, amount, color); return; }
             if (Net.NetSession.Mirroring) Net.NetSession.Instance.MirrorDamageNumber(pos, amount, color);
-            damageNumbers.Add(new DamageNumber { Pos = pos + Random.insideUnitSphere * 0.3f, Amount = amount, Color = color, Time = Time.unscaledTime });
+            damageNumbers.Add(new DamageNumber { Pos = pos + Random.insideUnitSphere * 0.3f, Amount = amount, Color = color, Time = Time.unscaledTime, Text = Mathf.RoundToInt(amount).ToString() });
             if (damageNumbers.Count > 60) damageNumbers.RemoveAt(0);
         }
 
@@ -81,6 +81,101 @@ namespace Spheres
         {
             damageNumbers.Clear();
             feed.Clear();
+            playerCache.Clear();
+            bannerTime = -99f;
+            tooltipCard = null;
+            comboTip = null;
+            statsFor = null;
+        }
+
+        // ------------------------------------------------------------------ cached text
+        // OnGUI runs several times a frame (layout, repaint, input), so strings and card groupings that are on screen
+        // every frame are cached and only rebuilt when the values behind them change.
+
+        /// <summary>A string rebuilt only when up to three ints change.</summary>
+        sealed class CachedText
+        {
+            int k0 = int.MinValue, k1, k2;
+            string text;
+            public string Text => text;
+            public bool Valid(int a, int b = 0, int c = 0)
+            {
+                if (text != null && a == k0 && b == k1 && c == k2) return true;
+                k0 = a; k1 = b; k2 = c;
+                return false;
+            }
+            public string Set(string s) { text = s; return s; }
+        }
+
+        /// <summary>Per-player UI state: grouped cards (and their labels) and HUD strings.</summary>
+        sealed class PlayerUi
+        {
+            readonly List<CardDefinition> snapshot = new List<CardDefinition>();
+            public readonly List<CardDefinition> Cards = new List<CardDefinition>();
+            public readonly List<int> Counts = new List<int>();
+            public readonly List<string> Labels = new List<string>();
+            public readonly List<string> CountText = new List<string>();
+            public string ListHeader;
+            public readonly CachedText Hp = new CachedText(), Ammo = new CachedText();
+            public readonly CachedText Name = new CachedText(), Kills = new CachedText(), Deaths = new CachedText(), Damage = new CachedText(), Ping = new CachedText();
+
+            /// <summary>Group the player's cards (first-seen order, like GroupBy) when the deck changed.</summary>
+            public void Refresh(List<CardDefinition> deck)
+            {
+                bool same = snapshot.Count == deck.Count;
+                for (int i = 0; same && i < deck.Count; i++) same = ReferenceEquals(snapshot[i], deck[i]);
+                if (same && ListHeader != null) return;
+                snapshot.Clear();
+                snapshot.AddRange(deck);
+                Cards.Clear();
+                Counts.Clear();
+                foreach (var c in deck)
+                {
+                    if (c == null) continue;
+                    int at = Cards.IndexOf(c);
+                    if (at >= 0) Counts[at]++;
+                    else { Cards.Add(c); Counts.Add(1); }
+                }
+                Labels.Clear();
+                CountText.Clear();
+                for (int i = 0; i < Cards.Count; i++)
+                {
+                    Labels.Add(Cards[i].Title + (Counts[i] > 1 ? " x" + Counts[i] : ""));
+                    CountText.Add(Counts[i].ToString());
+                }
+                ListHeader = "Your cards (" + deck.Count + ")  -  hover to inspect";
+            }
+        }
+
+        static readonly Dictionary<Player, PlayerUi> playerCache = new Dictionary<Player, PlayerUi>();
+        static readonly List<Player> deadKeys = new List<Player>();
+
+        static PlayerUi Ui(Player p)
+        {
+            if (!playerCache.TryGetValue(p, out var ui))
+            {
+                if (playerCache.Count > 48)
+                {
+                    deadKeys.Clear();
+                    foreach (var k in playerCache.Keys) if (k == null) deadKeys.Add(k);
+                    foreach (var k in deadKeys) playerCache.Remove(k);
+                }
+                ui = new PlayerUi();
+                playerCache[p] = ui;
+            }
+            ui.Refresh(p.Cards);
+            return ui;
+        }
+
+        static GUIStyle bannerStyle, countdownStyle, roundEndStyle, matchTitleStyle;
+
+        static void EnsureStyles()
+        {
+            if (bannerStyle != null) return;
+            bannerStyle = new GUIStyle(UIKit.Title);
+            countdownStyle = new GUIStyle(UIKit.Huge);
+            roundEndStyle = new GUIStyle(UIKit.Title) { fontSize = 54 };
+            matchTitleStyle = new GUIStyle(UIKit.Title) { fontSize = 40 };
         }
 
         static string Colored(string s, Color c) => "<color=#" + ColorUtility.ToHtmlStringRGB(c) + ">" + s + "</color>";
@@ -89,6 +184,7 @@ namespace Spheres
 
         public static void Draw(GameManager gm)
         {
+            EnsureStyles();
             if (gm.Cameras.Count == 0)
             {
                 var full = new Rect(0f, 0f, UIKit.Size.x, UIKit.Size.y);
@@ -184,7 +280,7 @@ namespace Spheres
                 if (!vis) continue;
                 var c = Color.Lerp(d.Color, Color.white, 0.5f);
                 c.a = 1f - age / 0.9f;
-                UIKit.Shadowed(new Rect(pos.x - 50f, pos.y - 14f, 100f, 28f), Mathf.RoundToInt(d.Amount).ToString(), style, c);
+                UIKit.Shadowed(new Rect(pos.x - 50f, pos.y - 14f, 100f, 28f), d.Text, style, c);
             }
         }
 
@@ -232,7 +328,7 @@ namespace Spheres
             else
             {
                 string who = cam.FreeCam ? "  -  free camera" : cam.Following != null && cam.Following != p ? "  -  spectating " + cam.Following.DisplayName : "";
-                if (cam.KillCamActive) DrawKillCam(cam, v);
+                if (cam.KillCamActive) DrawKillCam(cam, v, groupOffset);
                 else if (!p.IsAlive && gm.State == GameState.Fighting)
                 {
                     var hi = p.Input as HumanInput;
@@ -249,7 +345,10 @@ namespace Spheres
             UIKit.Bar(hpRect, p.Health / Mathf.Max(1f, p.MaxHealth), p.Color, new Color(0.15f, 0.15f, 0.2f, 0.9f));
             if (p.Barrier > 0f)
                 UIKit.Fill(new Rect(hpRect.x, hpRect.y, hpRect.width * Mathf.Clamp01(p.Barrier / Mathf.Max(1f, p.MaxHealth)), 6f), new Color(0.85f, 0.95f, 1f, 0.95f));
-            UIKit.Shadowed(hpRect, Mathf.CeilToInt(Mathf.Max(0f, p.Health)) + " / " + Mathf.RoundToInt(p.MaxHealth) + (p.Barrier > 0f ? "  +" + Mathf.CeilToInt(p.Barrier) : ""), UIKit.LabelCenter, Color.white);
+            var ui = Ui(p);
+            int hpNow = Mathf.CeilToInt(Mathf.Max(0f, p.Health)), hpMax = Mathf.RoundToInt(p.MaxHealth), barrier = p.Barrier > 0f ? Mathf.CeilToInt(p.Barrier) : 0;
+            string hpText = ui.Hp.Valid(hpNow, hpMax, barrier) ? ui.Hp.Text : ui.Hp.Set(hpNow + " / " + hpMax + (barrier > 0 ? "  +" + barrier : ""));
+            UIKit.Shadowed(hpRect, hpText, UIKit.LabelCenter, Color.white);
             UIKit.Shadowed(new Rect(hpRect.x, hpRect.y - 24f, 200f, 22f), p.DisplayName, UIKit.Label, Color.Lerp(p.Color, Color.white, 0.5f));
             for (int i = 0; i < p.LivesRemaining; i++) UIKit.Fill(new Rect(hpRect.xMax - 14f - i * 16f, hpRect.y - 18f, 12f, 12f), new Color(1f, 0.9f, 0.5f));
 
@@ -264,7 +363,7 @@ namespace Spheres
                     UIKit.Fill(r, i < p.Weapon.Ammo ? new Color(1f, 0.85f, 0.4f) : new Color(1f, 1f, 1f, 0.15f));
                 }
             }
-            else UIKit.Shadowed(new Rect(ax, y, 120f, 24f), p.Weapon.Ammo + " / " + max, UIKit.Label, new Color(1f, 0.85f, 0.4f));
+            else UIKit.Shadowed(new Rect(ax, y, 120f, 24f), ui.Ammo.Valid(p.Weapon.Ammo, max) ? ui.Ammo.Text : ui.Ammo.Set(p.Weapon.Ammo + " / " + max), UIKit.Label, new Color(1f, 0.85f, 0.4f));
             if (p.Weapon.Reloading)
                 UIKit.Bar(new Rect(ax, y - 10f, Mathf.Min(max, 16) * 13f, 5f), p.Weapon.ReloadProgress, Color.white, new Color(1f, 1f, 1f, 0.15f));
 
@@ -300,19 +399,19 @@ namespace Spheres
         {
             if (p == null || p.Cards.Count == 0) return;
             bool interactive = gm.ScoreboardOpen || gm.State == GameState.CardPick || gm.State == GameState.MatchEnd;
-            var groups = p.Cards.GroupBy(c => c).ToList();
+            var ui = Ui(p);
             float rowH = interactive ? 22f : 17f;
             float cy = area.y;
             if (interactive)
             {
-                UIKit.Fill(new Rect(area.x + 4f, cy - 26f, area.width, Mathf.Min(area.height, groups.Count * rowH) + 30f), new Color(0.03f, 0.04f, 0.07f, 0.75f));
-                UIKit.Text(new Rect(area.x + 12f, cy - 24f, area.width, 20f), "Your cards (" + p.Cards.Count + ")  -  hover to inspect", UIKit.Small, UIKit.Accent);
+                UIKit.Fill(new Rect(area.x + 4f, cy - 26f, area.width, Mathf.Min(area.height, ui.Cards.Count * rowH) + 30f), new Color(0.03f, 0.04f, 0.07f, 0.75f));
+                UIKit.Text(new Rect(area.x + 12f, cy - 24f, area.width, 20f), ui.ListHeader, UIKit.Small, UIKit.Accent);
             }
             var mouse = Event.current.mousePosition;
-            foreach (var g in groups)
+            for (int gi = 0; gi < ui.Cards.Count; gi++)
             {
                 if (cy > area.yMax) break;
-                var c = g.Key;
+                var c = ui.Cards[gi];
                 var row = new Rect(area.x + 6f, cy, area.width - 4f, rowH);
                 bool hot = false;
                 if (interactive)
@@ -329,12 +428,12 @@ namespace Spheres
                 }
                 float icon = interactive ? 18f : 14f;
                 CardIcons.Draw(new Rect(row.x + 4f, cy + (rowH - icon) * 0.5f, icon, icon), c, 0.95f);
-                string label = c.Title + (g.Count() > 1 ? " x" + g.Count() : "");
-                UIKit.Shadowed(new Rect(row.x + icon + 10f, cy, area.width - icon - 14f, rowH), label, UIKit.Small, hot ? Color.white : new Color(1f, 1f, 1f, 0.78f));
+                UIKit.Shadowed(new Rect(row.x + icon + 10f, cy, area.width - icon - 14f, rowH), ui.Labels[gi], UIKit.Small, hot ? Color.white : new Color(1f, 1f, 1f, 0.78f));
                 cy += rowH;
             }
 
-            // Active combos (any two keywords in your deck combine).
+            // Active combos (any two keywords in your deck combine). Off by default.
+            if (!Combos.Enabled) return;
             var combos = Combos.Active(p.Cards);
             if (combos.Count == 0 || cy > area.yMax - 20f) return;
             cy += 4f;
@@ -381,7 +480,7 @@ namespace Spheres
 
         // ------------------------------------------------------------------ kill cam
 
-        static void DrawKillCam(PlayerCamera cam, Rect v)
+        static void DrawKillCam(PlayerCamera cam, Rect v, Vector2 groupOffset)
         {
             var k = cam.Killer;
             if (k == null) return;
@@ -396,12 +495,13 @@ namespace Spheres
             UIKit.Bar(new Rect(r.x + 14f, r.y + 56f, w * 0.5f, 8f), k.Health / Mathf.Max(1f, k.MaxHealth), k.Color, new Color(0f, 0f, 0f, 0.6f));
             UIKit.Text(new Rect(r.x + 20f + w * 0.5f, r.y + 50f, w * 0.5f - 34f, 20f), Mathf.CeilToInt(k.Health) + " HP left", UIKit.Small, Color.white);
             float ix = r.x + 14f;
-            foreach (var g in k.Cards.GroupBy(c => c))
+            var kui = Ui(k);
+            for (int gi = 0; gi < kui.Cards.Count; gi++)
             {
                 if (ix > r.xMax - 30f) break;
                 var ir = new Rect(ix, r.y + 72f, 22f, 22f);
-                CardIcons.Draw(ir, g.Key, 1f);
-                if (ir.Contains(Event.current.mousePosition)) { tooltipCard = g.Key; tooltipAnchor = ir; }
+                CardIcons.Draw(ir, kui.Cards[gi], 1f);
+                if (ir.Contains(Event.current.mousePosition)) { tooltipCard = kui.Cards[gi]; tooltipAnchor = new Rect(ir.x + groupOffset.x, ir.y + groupOffset.y, ir.width, ir.height); }
                 ix += 25f;
             }
             if (k.Cards.Count == 0) UIKit.Text(new Rect(r.x + 14f, r.y + 72f, w - 28f, 22f), "No cards yet!", UIKit.Small, UIKit.Muted);
@@ -439,12 +539,15 @@ namespace Spheres
             UIKit.Text(new Rect(x0, y0 - 28f, total, 24f), "Vote for the next map  (1 / 2 / 3, click, or Y on a gamepad)", UIKit.SmallCenter, UIKit.Accent);
             var tally = new int[n];
             foreach (var v in gm.Votes.Values) if (v >= 0 && v < n) tally[v]++;
-            var me = gm.Players.FirstOrDefault(p => p.Input is HumanInput h && h.IsKeyboard);
+            Player me = null;
+            foreach (var p in gm.Players) if (p != null && p.Input is HumanInput h && h.IsKeyboard) { me = p; break; }
             var mouse = Event.current.mousePosition;
             for (int i = 0; i < n; i++)
             {
                 var r = new Rect(x0 + i * (cw + gap), y0, cw, ch);
-                bool mine = gm.Players.Any(p => p.Input is HumanInput && gm.Votes.TryGetValue(p.Index, out int c) && c == i);
+                bool mine = false;
+                foreach (var p in gm.Players)
+                    if (p != null && p.Input is HumanInput && gm.Votes.TryGetValue(p.Index, out int c) && c == i) { mine = true; break; }
                 bool hot = r.Contains(mouse);
                 UIKit.Fill(r, new Color(1f, 1f, 1f, hot ? 0.12f : 0.06f));
                 var tex = MapThumbnails.Get(gm.VoteMaps[i]);
@@ -460,30 +563,74 @@ namespace Spheres
 
         // ------------------------------------------------------------------ Tab scoreboard
 
+        // Sorted once per frame (OnGUI runs several times a frame).
+        static int sortedFrame = -1;
+        static readonly List<int> sortedTeams = new List<int>();
+        static readonly List<Player> sortedPlayers = new List<Player>();
+        static readonly List<int> teamStart = new List<int>();
+        static readonly float[] scoreCols = { 20f, 260f, 320f, 380f, 460f, 540f };
+        static readonly string[] scoreHeads = { "Player", "K", "D", "Damage", "Ping", "Cards (hover to inspect)" };
+
+        static bool RanksAbove(Player a, Player b) => a.Kills > b.Kills || (a.Kills == b.Kills && a.DamageDealt > b.DamageDealt);
+
+        /// <summary>Teams by score, players by kills then damage (stable, no LINQ).</summary>
+        static void SortScoreTab(GameManager gm)
+        {
+            if (sortedFrame == Time.frameCount) return;
+            sortedFrame = Time.frameCount;
+            sortedTeams.Clear();
+            sortedTeams.AddRange(gm.ActiveTeams);
+            for (int i = 1; i < sortedTeams.Count; i++)
+            {
+                int t = sortedTeams[i], j = i - 1;
+                while (j >= 0 && gm.TeamScores[sortedTeams[j]] < gm.TeamScores[t]) { sortedTeams[j + 1] = sortedTeams[j]; j--; }
+                sortedTeams[j + 1] = t;
+            }
+            sortedPlayers.Clear();
+            teamStart.Clear();
+            foreach (int t in sortedTeams)
+            {
+                int from = sortedPlayers.Count;
+                teamStart.Add(from);
+                foreach (var p in gm.Players)
+                {
+                    if (p == null || p.HomeTeam != t) continue;
+                    int j = sortedPlayers.Count;
+                    sortedPlayers.Add(p);
+                    while (j > from && RanksAbove(p, sortedPlayers[j - 1])) { sortedPlayers[j] = sortedPlayers[j - 1]; j--; }
+                    sortedPlayers[j] = p;
+                }
+            }
+            teamStart.Add(sortedPlayers.Count);
+        }
+
         static void DrawScoreTab(GameManager gm)
         {
             var s = UIKit.Size;
-            var teams = gm.ActiveTeams;
-            int rows = gm.Players.Count + teams.Count;
+            SortScoreTab(gm);
+            int rows = sortedPlayers.Count + sortedTeams.Count;
             float W = Mathf.Min(1180f, s.x - 60f), H = Mathf.Min(s.y - 300f, 110f + rows * 34f);
             var r = new Rect(s.x * 0.5f - W * 0.5f, 110f, W, H);
             UIKit.Fill(new Rect(0f, 0f, s.x, s.y), new Color(0f, 0f, 0f, 0.35f));
             UIKit.Fill(r, new Color(0.05f, 0.06f, 0.1f, 0.94f));
             UIKit.Outline(r, new Color(1f, 1f, 1f, 0.12f), 1f);
-            string mode = GameManager.ModeName(gm.Settings.mode) + "  -  Round " + gm.RoundDisplay + (gm.Endless ? "  -  endless" : "  -  first to " + gm.RoundsTarget);
-            UIKit.Text(new Rect(r.x + 20f, r.y + 10f, W - 40f, 32f), "<b>Scoreboard</b>   <color=#8890a8>" + mode + "</color>", UIKit.Header, Color.white);
+            int roundNow = gm.RoundDisplay;
+            string head = scoreTitle.Valid(roundNow, gm.Endless ? -1 : gm.RoundsTarget, (int)gm.Settings.mode) ? scoreTitle.Text
+                : scoreTitle.Set("<b>Scoreboard</b>   <color=#8890a8>" + GameManager.ModeName(gm.Settings.mode) + "  -  Round " + roundNow + (gm.Endless ? "  -  endless" : "  -  first to " + gm.RoundsTarget) + "</color>");
+            UIKit.Text(new Rect(r.x + 20f, r.y + 10f, W - 40f, 32f), head, UIKit.Header, Color.white);
 
-            float[] cols = { 20f, 260f, 320f, 380f, 460f, 540f };
-            string[] heads = { "Player", "K", "D", "Damage", "Ping", "Cards (hover to inspect)" };
+            var cols = scoreCols;
             float y = r.y + 50f;
-            for (int i = 0; i < cols.Length; i++) UIKit.Text(new Rect(r.x + cols[i], y, 260f, 22f), heads[i], UIKit.Small, UIKit.Muted);
+            for (int i = 0; i < cols.Length; i++) UIKit.Text(new Rect(r.x + cols[i], y, 260f, 22f), scoreHeads[i], UIKit.Small, UIKit.Muted);
             y += 26f;
 
             var mouse = Event.current.mousePosition;
             var net = gm.Net;
             Player inspected = null;
-            foreach (int t in teams.OrderByDescending(t => gm.TeamScores[t]))
+            for (int ti = 0; ti < sortedTeams.Count; ti++)
             {
+                if (y > r.yMax - 30f) break;
+                int t = sortedTeams[ti];
                 var tc = Teams.GetColor(t);
                 UIKit.Fill(new Rect(r.x + 10f, y, W - 20f, 26f), new Color(tc.r, tc.g, tc.b, 0.18f));
                 UIKit.Fill(new Rect(r.x + 10f, y, 4f, 26f), tc);
@@ -491,39 +638,47 @@ namespace Spheres
                     : gm.Settings.mode == GameMode.KingOfTheHill ? "   hill: " + Mathf.FloorToInt(gm.HillProgress[t]) + "s" : "";
                 UIKit.Text(new Rect(r.x + 20f, y, W - 40f, 26f), "<b>" + Teams.GetName(t) + "</b>   " + gm.TeamScores[t] + (gm.Endless ? " rounds" : " / " + gm.RoundsTarget + " rounds") + extra, UIKit.Label, tc);
                 y += 30f;
-                foreach (var p in gm.Players.Where(p => p.HomeTeam == t).OrderByDescending(p => p.Kills).ThenByDescending(p => p.DamageDealt))
+                for (int pi = teamStart[ti]; pi < teamStart[ti + 1]; pi++)
                 {
+                    var p = sortedPlayers[pi];
+                    if (p == null) continue;
                     if (y > r.yMax - 30f) break;
+                    var ui = Ui(p);
                     bool me = p.Input is HumanInput;
                     var rowRect = new Rect(r.x + 10f, y - 2f, W - 20f, 30f);
                     if (rowRect.Contains(mouse)) { inspected = p; UIKit.Fill(rowRect, new Color(1f, 1f, 1f, 0.07f)); }
                     else if (me) UIKit.Fill(rowRect, new Color(1f, 1f, 1f, 0.05f));
-                    string tag = p.IsBot ? " <color=#8890a8>(bot)</color>" : p.IsRemote ? " <color=#7dff8a>(online)</color>" : me ? " <color=#ffd75e>(you)</color>" : "";
+                    int kind = p.IsBot ? 1 : p.IsRemote ? 2 : me ? 3 : 0;
+                    string name = ui.Name.Valid(kind, p.IsAlive ? 1 : 0, p.DisplayName != null ? p.DisplayName.GetHashCode() : 0) ? ui.Name.Text
+                        : ui.Name.Set(p.DisplayName + (kind == 1 ? " <color=#8890a8>(bot)</color>" : kind == 2 ? " <color=#7dff8a>(online)</color>" : kind == 3 ? " <color=#ffd75e>(you)</color>" : "")
+                            + (p.IsAlive ? "" : "  <color=#ff7a70>x</color>"));
                     var nameCol = p.IsAlive ? Color.Lerp(p.Color, Color.white, 0.35f) : new Color(0.55f, 0.55f, 0.6f);
-                    UIKit.Text(new Rect(r.x + cols[0] + 10f, y, 240f, 26f), p.DisplayName + tag + (p.IsAlive ? "" : "  <color=#ff7a70>x</color>"), UIKit.Label, nameCol);
-                    UIKit.Text(new Rect(r.x + cols[1], y, 60f, 26f), p.Kills.ToString(), UIKit.Label, Color.white);
-                    UIKit.Text(new Rect(r.x + cols[2], y, 60f, 26f), p.Deaths.ToString(), UIKit.Label, Color.white);
-                    UIKit.Text(new Rect(r.x + cols[3], y, 80f, 26f), Mathf.RoundToInt(p.DamageDealt).ToString(), UIKit.Label, Color.white);
-                    string ping = p.Input is Net.NetworkInput ni ? Mathf.RoundToInt(ni.Rtt * 1000f) + " ms"
-                        : me && gm.NetClientMode && net != null ? Mathf.RoundToInt(net.Rtt * 1000f) + " ms" : "-";
-                    UIKit.Text(new Rect(r.x + cols[4], y, 80f, 26f), ping, UIKit.Label, UIKit.Muted);
+                    UIKit.Text(new Rect(r.x + cols[0] + 10f, y, 240f, 26f), name, UIKit.Label, nameCol);
+                    UIKit.Text(new Rect(r.x + cols[1], y, 60f, 26f), ui.Kills.Valid(p.Kills) ? ui.Kills.Text : ui.Kills.Set(p.Kills.ToString()), UIKit.Label, Color.white);
+                    UIKit.Text(new Rect(r.x + cols[2], y, 60f, 26f), ui.Deaths.Valid(p.Deaths) ? ui.Deaths.Text : ui.Deaths.Set(p.Deaths.ToString()), UIKit.Label, Color.white);
+                    int dmg = Mathf.RoundToInt(p.DamageDealt);
+                    UIKit.Text(new Rect(r.x + cols[3], y, 80f, 26f), ui.Damage.Valid(dmg) ? ui.Damage.Text : ui.Damage.Set(dmg.ToString()), UIKit.Label, Color.white);
+                    int ms = p.Input is Net.NetworkInput ni ? Mathf.RoundToInt(ni.Rtt * 1000f)
+                        : me && gm.NetClientMode && net != null ? Mathf.RoundToInt(net.Rtt * 1000f) : -1;
+                    UIKit.Text(new Rect(r.x + cols[4], y, 80f, 26f), ui.Ping.Valid(ms) ? ui.Ping.Text : ui.Ping.Set(ms >= 0 ? ms + " ms" : "-"), UIKit.Label, UIKit.Muted);
 
                     // Card icons: hover (or focus with a gamepad) to see the full card.
                     float ix = r.x + cols[5];
-                    foreach (var g in p.Cards.GroupBy(c => c))
+                    for (int gi = 0; gi < ui.Cards.Count; gi++)
                     {
                         if (ix > r.xMax - 34f) { UIKit.Text(new Rect(ix, y, 30f, 26f), "...", UIKit.Label, UIKit.Muted); break; }
+                        var card = ui.Cards[gi];
                         var ir = new Rect(ix, y + 1f, 24f, 24f);
                         bool focused = UIKit.NavFocus(ir);
                         if (focused || ir.Contains(mouse))
                         {
                             inspected = p;
-                            tooltipCard = g.Key;
+                            tooltipCard = card;
                             tooltipAnchor = ir;
                             UIKit.Outline(new Rect(ir.x - 2f, ir.y - 2f, ir.width + 4f, ir.height + 4f), Color.white, 2f);
                         }
-                        CardIcons.Draw(ir, g.Key, 1f);
-                        if (g.Count() > 1) UIKit.Shadowed(new Rect(ir.xMax - 12f, ir.yMax - 14f, 16f, 14f), g.Count().ToString(), UIKit.Small, Color.white);
+                        CardIcons.Draw(ir, card, 1f);
+                        if (ui.Counts[gi] > 1) UIKit.Shadowed(new Rect(ir.xMax - 12f, ir.yMax - 14f, 16f, 14f), ui.CountText[gi], UIKit.Small, Color.white);
                         ix += 28f;
                     }
                     y += 32f;
@@ -531,21 +686,48 @@ namespace Spheres
             }
             UIKit.Text(new Rect(r.x + 20f, r.yMax - 26f, W - 40f, 20f), "Hold Tab (View / Select on a gamepad). Hover a player to see their stats. Gamepad: use the stick to move between cards.", UIKit.Small, UIKit.Muted);
 
-            inspected = inspected ?? gm.Players.FirstOrDefault(p => p.Input is HumanInput) ?? gm.Players.FirstOrDefault();
+            if (inspected == null)
+                foreach (var p in gm.Players) if (p != null && p.Input is HumanInput) { inspected = p; break; }
+            if (inspected == null && gm.Players.Count > 0) inspected = gm.Players[0];
             if (inspected != null) DrawStatsPanel(inspected, new Rect(r.x, r.yMax + 10f, W, Mathf.Min(170f, s.y - r.yMax - 20f)));
         }
+
+        static readonly CachedText scoreTitle = new CachedText();
+        // The stats panel's text, rebuilt a few times a second (or when another player is inspected).
+        static Player statsFor;
+        static float statsBuiltAt;
+        static string statsHeader;
+        static readonly List<string> statsCells = new List<string>();
 
         /// <summary>A player's current build: health, damage, defense and everything their cards changed.</summary>
         static void DrawStatsPanel(Player p, Rect r)
         {
             if (r.height < 60f) return;
+            if (!ReferenceEquals(statsFor, p) || Time.unscaledTime - statsBuiltAt > 0.2f || Time.unscaledTime < statsBuiltAt) BuildStats(p);
             UIKit.Fill(r, new Color(0.05f, 0.06f, 0.1f, 0.94f));
             UIKit.Outline(r, new Color(1f, 1f, 1f, 0.12f), 1f);
             UIKit.Fill(new Rect(r.x, r.y, 4f, r.height), p.Color);
+            UIKit.Text(new Rect(r.x + 20f, r.y + 8f, r.width - 40f, 26f), statsHeader, UIKit.Label, Color.white);
+
+            const float cellW = 160f, cellH = 24f;
+            int perRow = Mathf.Max(1, Mathf.FloorToInt((r.width - 30f) / cellW));
+            float x0 = r.x + 20f, y0 = r.y + 38f;
+            for (int i = 0; i < statsCells.Count; i++)
+            {
+                float cx = x0 + (i % perRow) * cellW, cy = y0 + (i / perRow) * cellH;
+                if (cy + cellH > r.yMax - 4f) break;
+                UIKit.Text(new Rect(cx, cy, cellW - 6f, cellH), statsCells[i], UIKit.Small, Color.white);
+            }
+        }
+
+        static void BuildStats(Player p)
+        {
+            statsFor = p;
+            statsBuiltAt = Time.unscaledTime;
+            statsCells.Clear();
             bool me = p.Input is HumanInput;
-            UIKit.Text(new Rect(r.x + 20f, r.y + 8f, r.width - 40f, 26f),
-                "<b>" + (me ? "Your stats" : p.DisplayName + "'s stats") + "</b>   <color=#8890a8>" + p.Cards.Count + " card" + (p.Cards.Count == 1 ? "" : "s") +
-                "   <color=#7dff8a>green</color> = better than default, <color=#ff7a70>red</color> = worse</color>", UIKit.Label, Color.white);
+            statsHeader = "<b>" + (me ? "Your stats" : p.DisplayName + "'s stats") + "</b>   <color=#8890a8>" + p.Cards.Count + " card" + (p.Cards.Count == 1 ? "" : "s") +
+                "   <color=#7dff8a>green</color> = better than default, <color=#ff7a70>red</color> = worse</color>";
 
             float V(Stat st) => p.GetStat(st);
             // Colour a value by whether it beats the default (polarity says which direction is "better").
@@ -557,6 +739,7 @@ namespace Spheres
                 return better > 0 ? "<color=#7dff8a>" + text + "</color>" : better < 0 ? "<color=#ff7a70>" + text + "</color>" : text;
             }
             string N(float v) => Mathf.Abs(v - Mathf.Round(v)) < 0.01f ? Mathf.RoundToInt(v).ToString() : v.ToString(v >= 10f ? "0.#" : "0.##");
+            void Add(string label, string value) => statsCells.Add("<color=#8890a8>" + Loc.T(label) + "</color>  <b>" + value + "</b>");
 
             float dmg = V(Stat.Damage), bullets = Mathf.Max(1, p.GetStatInt(Stat.BulletsPerShot)), cd = Mathf.Max(0.03f, V(Stat.AttackCooldown));
             int ammo = Mathf.Max(1, p.GetStatInt(Stat.Ammo));
@@ -568,24 +751,21 @@ namespace Spheres
             string Pct(float v) => (v > 0.5f ? "+" : "") + Mathf.RoundToInt(v) + "%";
             string Col(bool good, bool bad, string t) => good ? "<color=#7dff8a>" + t + "</color>" : bad ? "<color=#ff7a70>" + t + "</color>" : t;
 
-            var items = new System.Collections.Generic.List<(string label, string value)>
-            {
-                ("Health", (p.IsAlive ? Mathf.CeilToInt(Mathf.Max(0f, p.Health)) + " / " : "") + C(Stat.MaxHealth, N(V(Stat.MaxHealth)))),
-                ("Damage", C(Stat.Damage, N(dmg)) + (bullets > 1 ? " x" + C(Stat.BulletsPerShot, N(bullets)) : "")),
-                ("Damage / sec", Col(dps > baseDps * 1.02f, dps < baseDps * 0.98f, N(dps))),
-                ("Defense", Col(defense > 0.5f, defense < -0.5f, Pct(defense))),
-                ("Fire Rate", C(Stat.AttackCooldown, N(1f / cd) + "/s")),
-                ("Ammo", C(Stat.Ammo, ammo.ToString())),
-                ("Reload", C(Stat.ReloadTime, N(reload) + "s")),
-                ("Bullet Speed", C(Stat.BulletSpeed, N(V(Stat.BulletSpeed)))),
-                ("Range", C(Stat.BulletLifetime, N(V(Stat.BulletSpeed) * V(Stat.BulletLifetime)) + "m")),
-                ("Spread", C(Stat.Spread, N(V(Stat.Spread)) + "°")),
-                ("Knockback", C(Stat.Knockback, N(V(Stat.Knockback)))),
-                ("Move Speed", C(Stat.MoveSpeed, N(V(Stat.MoveSpeed)))),
-                ("Jump", C(Stat.JumpHeight, N(V(Stat.JumpHeight))) + (p.GetStatInt(Stat.ExtraJumps) > 0 ? " +" + C(Stat.ExtraJumps, p.GetStatInt(Stat.ExtraJumps) + " air") : "")),
-                ("Block Cooldown", C(Stat.BlockCooldown, N(V(Stat.BlockCooldown)) + "s")),
-            };
-            void Opt(Stat st, string label, string value) { if (Mathf.Abs(V(st) - StatInfo.Get(st).Base) > 0.001f) items.Add((label, C(st, value))); }
+            Add("Health", (p.IsAlive ? Mathf.CeilToInt(Mathf.Max(0f, p.Health)) + " / " : "") + C(Stat.MaxHealth, N(V(Stat.MaxHealth))));
+            Add("Damage", C(Stat.Damage, N(dmg)) + (bullets > 1 ? " x" + C(Stat.BulletsPerShot, N(bullets)) : ""));
+            Add("Damage / sec", Col(dps > baseDps * 1.02f, dps < baseDps * 0.98f, N(dps)));
+            Add("Defense", Col(defense > 0.5f, defense < -0.5f, Pct(defense)));
+            Add("Fire Rate", C(Stat.AttackCooldown, N(1f / cd) + "/s"));
+            Add("Ammo", C(Stat.Ammo, ammo.ToString()));
+            Add("Reload", C(Stat.ReloadTime, N(reload) + "s"));
+            Add("Bullet Speed", C(Stat.BulletSpeed, N(V(Stat.BulletSpeed))));
+            Add("Range", C(Stat.BulletLifetime, N(V(Stat.BulletSpeed) * V(Stat.BulletLifetime)) + "m"));
+            Add("Spread", C(Stat.Spread, N(V(Stat.Spread)) + "°"));
+            Add("Knockback", C(Stat.Knockback, N(V(Stat.Knockback))));
+            Add("Move Speed", C(Stat.MoveSpeed, N(V(Stat.MoveSpeed))));
+            Add("Jump", C(Stat.JumpHeight, N(V(Stat.JumpHeight))) + (p.GetStatInt(Stat.ExtraJumps) > 0 ? " +" + C(Stat.ExtraJumps, p.GetStatInt(Stat.ExtraJumps) + " air") : ""));
+            Add("Block Cooldown", C(Stat.BlockCooldown, N(V(Stat.BlockCooldown)) + "s"));
+            void Opt(Stat st, string label, string value) { if (Mathf.Abs(V(st) - StatInfo.Get(st).Base) > 0.001f) Add(label, C(st, value)); }
             Opt(Stat.Lifesteal, "Lifesteal", Mathf.RoundToInt(V(Stat.Lifesteal) * 100f) + "%");
             Opt(Stat.Regen, "Regen", N(V(Stat.Regen)) + "/s");
             Opt(Stat.Bounces, "Bounces", p.GetStatInt(Stat.Bounces).ToString());
@@ -596,18 +776,8 @@ namespace Spheres
             Opt(Stat.BulletGravity, "Bullet Drop", N(V(Stat.BulletGravity)));
             Opt(Stat.BlockDuration, "Block Time", N(V(Stat.BlockDuration)) + "s");
             Opt(Stat.PlayerSize, "Size", N(V(Stat.PlayerSize) * 100f) + "%");
-            if (p.GetStatInt(Stat.ExtraLives) > 0) items.Add(("Extra Lives", C(Stat.ExtraLives, p.LivesRemaining + " / " + p.GetStatInt(Stat.ExtraLives))));
-            if (Mathf.Abs(hazardDef) > 0.5f) items.Add(("Fall/Border Def.", Col(hazardDef > 0f, hazardDef < 0f, Pct(hazardDef))));
-
-            const float cellW = 160f, cellH = 24f;
-            int perRow = Mathf.Max(1, Mathf.FloorToInt((r.width - 30f) / cellW));
-            float x0 = r.x + 20f, y0 = r.y + 38f;
-            for (int i = 0; i < items.Count; i++)
-            {
-                float cx = x0 + (i % perRow) * cellW, cy = y0 + (i / perRow) * cellH;
-                if (cy + cellH > r.yMax - 4f) break;
-                UIKit.Text(new Rect(cx, cy, cellW - 6f, cellH), "<color=#8890a8>" + items[i].label + "</color>  <b>" + items[i].value + "</b>", UIKit.Small, Color.white);
-            }
+            if (p.GetStatInt(Stat.ExtraLives) > 0) Add("Extra Lives", C(Stat.ExtraLives, p.LivesRemaining + " / " + p.GetStatInt(Stat.ExtraLives)));
+            if (Mathf.Abs(hazardDef) > 0.5f) Add("Fall/Border Def.", Col(hazardDef > 0f, hazardDef < 0f, Pct(hazardDef)));
         }
 
         // ------------------------------------------------------------------ picking
@@ -615,10 +785,11 @@ namespace Spheres
         static void DrawPickView(GameManager gm, Player p, Rect v)
         {
             UIKit.Fill(v, new Color(0.02f, 0.03f, 0.06f, 0.6f));
-            var st = gm.Picks.FirstOrDefault(s => s.Player == p);
+            PickState st = null;
+            foreach (var ps in gm.Picks) if (ps.Player == p) { st = ps; break; }
             if (st == null || st.Done)
             {
-                string msg = st != null && st.LastPicked != null ? "You picked " + string.Join(", ", st.PickedThisPhase.Select(c => c.Title)) : "Other players are choosing cards";
+                string msg = st != null && st.LastPicked != null ? "You picked " + Titles(st.PickedThisPhase) : "Other players are choosing cards";
                 UIKit.Shadowed(new Rect(v.x, v.center.y - 80f, v.width, 34f), msg, UIKit.HeaderCenter, Color.white);
                 DrawPickerList(gm, new Rect(v.center.x - 200f, v.center.y - 30f, 400f, 200f));
                 return;
@@ -649,6 +820,8 @@ namespace Spheres
             float y0 = v.y + 120f + Mathf.Max(0f, (areaH - totalH) * 0.4f);
 
             bool mouseUser = p.Input is HumanInput hi && hi.IsKeyboard;
+            // Phones have no hover: the first tap shows a card raised, a second tap on it picks it.
+            bool tapToPick = mouseUser && TouchControls.Active;
             var e = Event.current;
             float now = Time.unscaledTime;
             for (int i = 0; i < n; i++)
@@ -667,15 +840,23 @@ namespace Spheres
 
                 if (mouseUser && t >= 1f)
                 {
-                    if (e.type == EventType.Repaint && r.Contains(e.mousePosition) && st.Highlight != i && (e.mousePosition - lastMouse).sqrMagnitude > 1f)
+                    if (!tapToPick && e.type == EventType.Repaint && r.Contains(e.mousePosition) && st.Highlight != i && (e.mousePosition - lastMouse).sqrMagnitude > 1f)
                     {
                         st.Highlight = i;
                         Sfx.Play("hover", 0.5f, 0.05f);
                     }
                     if (GUI.Button(r, GUIContent.none, GUIStyle.none))
                     {
-                        gm.Pick(st, i);
-                        return;
+                        if (tapToPick && st.Highlight != i)
+                        {
+                            st.Highlight = i;
+                            Sfx.Play("hover", 0.5f, 0.05f);
+                        }
+                        else
+                        {
+                            gm.Pick(st, i);
+                            return;
+                        }
                     }
                 }
                 if (ease < 1f)
@@ -689,6 +870,7 @@ namespace Spheres
                 }
                 UIKit.DrawCard(r, st.Hand[i], hl);
                 // Which combos taking this card would unlock.
+                if (!Combos.Enabled) continue;
                 var unlock = Combos.WouldUnlock(st.Player, st.Hand[i]);
                 if (unlock.Count > 0)
                 {
@@ -698,8 +880,22 @@ namespace Spheres
             }
             if (mouseUser && e.type == EventType.Repaint) lastMouse = e.mousePosition;
 
-            string hint = mouseUser ? "Click a card  -  or A/D + Space" : "Stick / LB RB to choose  -  A to pick";
+            string hint = tapToPick ? "Tap a card to look at it, tap it again to pick it" : mouseUser ? "Click a card  -  or A/D + Space" : "Stick / LB RB to choose  -  A to pick";
             UIKit.Shadowed(new Rect(v.x, Mathf.Min(v.yMax - 40f, y0 + totalH + 20f), v.width, 24f), hint, UIKit.SmallCenter, UIKit.Muted);
+        }
+
+        static readonly System.Text.StringBuilder titleBuilder = new System.Text.StringBuilder();
+
+        static string Titles(List<CardDefinition> cards)
+        {
+            titleBuilder.Length = 0;
+            foreach (var c in cards)
+            {
+                if (c == null) continue;
+                if (titleBuilder.Length > 0) titleBuilder.Append(", ");
+                titleBuilder.Append(c.Title);
+            }
+            return titleBuilder.ToString();
         }
 
         static void DrawPickerList(GameManager gm, Rect r)
@@ -707,7 +903,7 @@ namespace Spheres
             float y = r.y;
             foreach (var st in gm.Picks)
             {
-                string state = st.Done ? "picked " + string.Join(", ", st.PickedThisPhase.Select(c => c.Title)) : "choosing... (" + st.PickNumber + "/" + st.PicksTotal + ")";
+                string state = st.Done ? "picked " + Titles(st.PickedThisPhase) : "choosing... (" + st.PickNumber + "/" + st.PicksTotal + ")";
                 UIKit.Shadowed(new Rect(r.x, y, r.width, 22f), Colored(st.Player.DisplayName, st.Player.Color) + "  " + state, UIKit.LabelCenter, Color.white);
                 y += 24f;
             }
@@ -717,7 +913,8 @@ namespace Spheres
         {
             UIKit.Fill(v, new Color(0.02f, 0.03f, 0.06f, 0.55f));
             UIKit.Shadowed(new Rect(v.x, v.y + 60f, v.width, 40f), "Card pick", UIKit.Title, Color.white);
-            var current = gm.Picks.FirstOrDefault(s => !s.Done);
+            PickState current = null;
+            foreach (var ps in gm.Picks) if (!ps.Done) { current = ps; break; }
             if (current != null)
             {
                 int n = current.Hand.Count;
@@ -752,7 +949,8 @@ namespace Spheres
                 UIKit.Fill(r, new Color(0f, 0f, 0f, 0.55f));
                 var col = Teams.GetColor(t);
                 UIKit.Fill(new Rect(r.x, r.y, 5f, r.height), col);
-                bool anyAlive = gm.Players.Any(p => p.Team == t && p.IsAlive);
+                bool anyAlive = false;
+                foreach (var p in gm.Players) if (p != null && p.Team == t && p.IsAlive) { anyAlive = true; break; }
                 UIKit.Text(new Rect(r.x + 10f, r.y + 2f, w - 14f, 20f), Teams.GetName(t) + (anyAlive || !gm.InMatch ? "" : "  (out)"), UIKit.Small, col);
                 int score = gm.TeamScores[t];
                 if (target == 0)
@@ -774,11 +972,34 @@ namespace Spheres
                     }
                 x += w + gap;
             }
-            UIKit.Shadowed(new Rect(0f, 58f, UIKit.Size.x, 18f), "Round " + gm.RoundDisplay + (gm.PointsToWin > 1 ? "  (first to " + gm.PointsToWin + " fights)" : "") + (target == 0 ? "  -  endless" : "  -  first to " + target + " rounds"), UIKit.SmallCenter, UIKit.Muted);
+            int round = gm.RoundDisplay;
+            string roundText = roundLine.Valid(round, gm.PointsToWin, target) ? roundLine.Text
+                : roundLine.Set("Round " + round + (gm.PointsToWin > 1 ? "  (first to " + gm.PointsToWin + " fights)" : "") + (target == 0 ? "  -  endless" : "  -  first to " + target + " rounds"));
+            UIKit.Shadowed(new Rect(0f, 58f, UIKit.Size.x, 18f), roundText, UIKit.SmallCenter, UIKit.Muted);
 
             var map = gm.Map;
             if (gm.State == GameState.Fighting && map != null && map.Shrink > 0f && map.Shrink < 1f && Mathf.Repeat(Time.unscaledTime, 1f) < 0.65f)
                 UIKit.Shadowed(new Rect(0f, 78f, UIKit.Size.x, 22f), "BORDERS CLOSING IN", UIKit.LabelCenter, UIKit.Bad);
+        }
+
+        static readonly CachedText roundLine = new CachedText(), modeLine = new CachedText();
+
+        /// <summary>"First to N kills:  3   1" style line with each team's count in its color (rebuilt when a count changes).</summary>
+        static string TeamCountLine(GameManager gm, bool goals, int goal)
+        {
+            int key = 0, n = 0;
+            foreach (int t in gm.ActiveTeams) { key = key * 31 + gm.RoundKills[t] * 17 + t; n++; }
+            if (modeLine.Valid(key, n, goals ? -goal - 1 : goal)) return modeLine.Text;
+            titleBuilder.Length = 0;
+            titleBuilder.Append(goals ? "Goals (first to " + goal + "):  " : "First to " + goal + " kills:  ");
+            bool first = true;
+            foreach (int t in gm.ActiveTeams)
+            {
+                if (!first) titleBuilder.Append("   ");
+                first = false;
+                titleBuilder.Append("<color=#").Append(ColorUtility.ToHtmlStringRGB(Teams.GetColor(t))).Append('>').Append(gm.RoundKills[t]).Append("</color>");
+            }
+            return modeLine.Set(titleBuilder.ToString());
         }
 
         static void DrawModeInfo(GameManager gm)
@@ -787,8 +1008,7 @@ namespace Spheres
             var mode = gm.Settings.mode;
             if (mode == GameMode.Deathmatch && gm.InMatch)
             {
-                string text = "First to " + gm.Settings.killsToWinRound + " kills:  " + string.Join("   ", gm.ActiveTeams.Select(t =>
-                    "<color=#" + ColorUtility.ToHtmlStringRGB(Teams.GetColor(t)) + ">" + gm.RoundKills[t] + "</color>"));
+                string text = TeamCountLine(gm, false, gm.Settings.killsToWinRound);
                 UIKit.Shadowed(new Rect(0f, y, UIKit.Size.x, 24f), text, UIKit.LabelCenter, Color.white);
             }
             else if (mode == GameMode.KingOfTheHill && gm.InMatch)
@@ -806,8 +1026,7 @@ namespace Spheres
                 UIKit.Shadowed(new Rect(0f, y, UIKit.Size.x, 22f), "Card Rush: every kill draws a card", UIKit.SmallCenter, UIKit.Muted);
             else if (mode == GameMode.SphereBall && gm.InMatch)
             {
-                string text = "Goals (first to " + gm.Settings.goalsToWinRound + "):  " + string.Join("   ", gm.ActiveTeams.Select(t =>
-                    "<color=#" + ColorUtility.ToHtmlStringRGB(Teams.GetColor(t)) + ">" + gm.RoundKills[t] + "</color>"));
+                string text = TeamCountLine(gm, true, gm.Settings.goalsToWinRound);
                 UIKit.Shadowed(new Rect(0f, y, UIKit.Size.x, 24f), text, UIKit.LabelCenter, Color.white);
             }
             else if (mode == GameMode.HoldTheOrb && gm.InMatch)
@@ -838,8 +1057,13 @@ namespace Spheres
             }
             else if (mode == GameMode.Infection && gm.InMatch)
             {
-                int surv = gm.Players.Count(p => p.Team == GameManager.SurvivorTeam && p.IsAlive);
-                int inf = gm.Players.Count(p => p.Team == GameManager.InfectedTeam);
+                int surv = 0, inf = 0;
+                foreach (var p in gm.Players)
+                {
+                    if (p == null) continue;
+                    if (p.Team == GameManager.SurvivorTeam && p.IsAlive) surv++;
+                    else if (p.Team == GameManager.InfectedTeam) inf++;
+                }
                 float limit = gm.Settings.roundTimeLimit > 0f ? gm.Settings.roundTimeLimit : gm.Settings.infectionSeconds;
                 string text = "<color=#7dd0ff>Survivors " + surv + "</color>     <color=#7dff6a>Infected " + inf + "</color>     " + Mathf.CeilToInt(Mathf.Max(0f, limit - gm.RoundTime)) + "s";
                 UIKit.Shadowed(new Rect(0f, y, UIKit.Size.x, 24f), text, UIKit.LabelCenter, Color.white);
@@ -851,8 +1075,8 @@ namespace Spheres
                 float age = Time.unscaledTime - bannerTime;
                 var c = bannerColor;
                 c.a = Mathf.Clamp01(2.2f - age);
-                var style = new GUIStyle(UIKit.Title) { fontSize = Mathf.RoundToInt(48 + 20f * Mathf.Clamp01(1f - age * 4f)) };
-                UIKit.Shadowed(new Rect(0f, UIKit.Size.y * 0.22f, UIKit.Size.x, 80f), bannerText, style, c);
+                bannerStyle.fontSize = Mathf.RoundToInt(48 + 20f * Mathf.Clamp01(1f - age * 4f));
+                UIKit.Shadowed(new Rect(0f, UIKit.Size.y * 0.22f, UIKit.Size.x, 80f), bannerText, bannerStyle, c);
             }
 
             // Respawn countdown for local players.
@@ -913,11 +1137,12 @@ namespace Spheres
             {
                 int n = Mathf.CeilToInt(GameManager.IntroDuration - gm.StateTime);
                 float frac = Mathf.Repeat(GameManager.IntroDuration - gm.StateTime, 1f);
-                var style = new GUIStyle(UIKit.Huge) { fontSize = Mathf.RoundToInt(84 + frac * 30f) };
-                UIKit.Shadowed(full, n.ToString(), style, Color.white);
+                countdownStyle.fontSize = Mathf.RoundToInt(84 + frac * 30f);
+                UIKit.Shadowed(full, n.ToString(), countdownStyle, Color.white);
                 if (gm.RoundNumber > 0)
                 {
-                    int fight = gm.PointScores.Sum() + 1;
+                    int fight = 1;
+                    foreach (int ps in gm.PointScores) fight += ps;
                     string sub = gm.PointsToWin > 1 ? "Round " + gm.RoundDisplay + "  -  fight " + fight : "Round " + gm.RoundDisplay;
                     UIKit.Shadowed(new Rect(0f, full.yMax, UIKit.Size.x, 30f), sub, UIKit.HeaderCenter, UIKit.Muted);
                 }
@@ -935,8 +1160,7 @@ namespace Spheres
                 string text = w >= 0 ? Teams.GetName(w).ToUpperInvariant() + (point ? " WINS THE FIGHT" : " WINS THE ROUND") : "DRAW";
                 if (gm.IsBossMode) text = w == GameManager.BossTeam ? "THE BOSS WINS" : w >= 0 ? "BOSS DEFEATED!  WAVE " + gm.TeamScores[w] + " CLEARED" : "DRAW";
                 UIKit.Fill(new Rect(0f, full.y + 10f, UIKit.Size.x, 90f), new Color(0f, 0f, 0f, 0.5f));
-                var style = new GUIStyle(UIKit.Title) { fontSize = 54 };
-                UIKit.Shadowed(full, text, style, w >= 0 ? Teams.GetColor(w) : Color.white);
+                UIKit.Shadowed(full, text, roundEndStyle, w >= 0 ? Teams.GetColor(w) : Color.white);
             }
         }
 
@@ -949,7 +1173,7 @@ namespace Spheres
             UIKit.Fill(r, new Color(UIKit.Panel.r, UIKit.Panel.g, UIKit.Panel.b, 0.92f));
             int win = gm.MatchWinner;
             UIKit.Outline(r, Teams.GetColor(win), 3f);
-            var titleStyle = new GUIStyle(UIKit.Title) { fontSize = 40 };
+            var titleStyle = matchTitleStyle;
             string winText = gm.IsBossMode ? (win == GameManager.BossTeam ? "THE BOSS WINS..." : "YOU BEAT THE BOSS!") : Teams.GetName(win).ToUpperInvariant() + " TEAM WINS!";
             UIKit.Shadowed(new Rect(r.x, r.y + 20f, w, 50f), winText, titleStyle, Teams.GetColor(win));
 
