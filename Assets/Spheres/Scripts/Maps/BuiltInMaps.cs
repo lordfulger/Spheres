@@ -91,7 +91,7 @@ namespace Spheres
             m.Box(37, 11, 12, 1, 2, 6, "glass");
             m.Box(20, 20, 21, 6, 1, 6, "solid");
             m.Spawn(5, 11, 14, 0).Spawn(40, 11, 14, 1).Spawn(5, 11, 18, 2).Spawn(40, 11, 18, 3);
-            m.Spawn(5, 11, 11, 0).Spawn(40, 11, 11, 1);
+            m.Spawn(5, 11, 11, 0).Spawn(40, 11, 11, 1).Spawn(7, 11, 19, 2).Spawn(38, 11, 19, 3);
             return m;
         }
 
@@ -108,7 +108,7 @@ namespace Spheres
             m.BoxMirror4(15, 10, 15, 1, 2, 1, "glass");
             m.BoxMirror4(8, 9, 8, 2, 2, 2, "crate");
             m.Spawn(8, 9, 20, 0).Spawn(31, 9, 20, 1).Spawn(20, 9, 8, 2).Spawn(20, 9, 31, 3);
-            m.Spawn(8, 9, 24, 0).Spawn(31, 9, 16, 1);
+            m.Spawn(8, 9, 24, 0).Spawn(31, 9, 16, 1).Spawn(16, 9, 8, 2).Spawn(24, 9, 31, 3);
             return m;
         }
 

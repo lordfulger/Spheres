@@ -98,6 +98,8 @@ namespace Spheres
 
         Transform blockRoot, spawnRoot, borderRoot, mechRoot, propRoot;
         readonly List<BlockInfo> blocksByIndex = new List<BlockInfo>();
+        /// <summary>Every block created on this map (map, editor-placed and temporary); destroyed ones are pruned lazily.</summary>
+        readonly List<BlockInfo> allBlocks = new List<BlockInfo>();
         readonly List<Mechanism> mechList = new List<Mechanism>();
         readonly List<Prop> propList = new List<Prop>();
         readonly List<int> brokenBlocks = new List<int>();
@@ -315,6 +317,7 @@ namespace Spheres
                 stripe.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
             var info = go.AddComponent<BlockInfo>();
+            allBlocks.Add(info);
             info.Index = index;
             info.Data = b;
             info.Type = type;
@@ -448,7 +451,23 @@ namespace Spheres
             return new Color(Mathf.Round(c.r * q) / q, Mathf.Round(c.g * q) / q, Mathf.Round(c.b * q) / q, c.a);
         }
 
-        public IEnumerable<BlockInfo> Blocks => blockRoot.GetComponentsInChildren<BlockInfo>();
+        /// <summary>
+        /// Live blocks (map, editor-placed and temporary). Iterates a cached list instead of calling
+        /// GetComponentsInChildren, so bots can query it every frame without garbage.
+        /// </summary>
+        public IEnumerable<BlockInfo> Blocks
+        {
+            get
+            {
+                for (int i = 0; i < allBlocks.Count; i++)
+                {
+                    var b = allBlocks[i];
+                    if (b == null) { allBlocks.RemoveAt(i--); continue; }
+                    if (b.IsBroken || !b.isActiveAndEnabled) continue;
+                    yield return b;
+                }
+            }
+        }
 
         /// <summary>Spawns a temporary block that is not saved into the map (used by cards).</summary>
         public BlockInfo SpawnTemporaryBlock(Vector3 center, Vector3 size, Quaternion rotation, string typeId, float lifetime)
@@ -460,6 +479,7 @@ namespace Spheres
             go.transform.rotation = rotation;
             go.AddComponent<BoxCollider>();
             var info = go.AddComponent<BlockInfo>();
+            allBlocks.Add(info);
             info.Type = type;
             info.Hp = type.Health;
             info.Temporary = true;
@@ -504,11 +524,35 @@ namespace Spheres
             var own =Data.spawns.Where(s => s.team == team).Select(s => s.Position).ToList();
             var neutral = Data.spawns.Where(s => s.team < 0 || s.team >= Teams.Max).Select(s => s.Position).ToList();
 
-            foreach (var p in own.Concat(neutral))
+            foreach (var p in own)
             {
                 if (result.Count >= count) break;
-                if (alreadyUsed.Any(u => (u - p).sqrMagnitude < 0.5f)) continue;
+                if (IsUsed(p, alreadyUsed) || IsUsed(p, result)) continue;
                 result.Add(p);
+            }
+
+            // Neutral spawns: keep teammates together (nearest to the team's first spot) and start a
+            // team with no spot yet as far as possible from the teams already placed, instead of
+            // taking them in list order (which could split a team across the arena).
+            neutral.RemoveAll(p => IsUsed(p, alreadyUsed) || IsUsed(p, result));
+            while (result.Count < count && neutral.Count > 0)
+            {
+                int best = 0;
+                float bestScore = float.MinValue;
+                for (int i = 0; i < neutral.Count; i++)
+                {
+                    float score;
+                    if (result.Count > 0) score = -(neutral[i] - result[0]).sqrMagnitude;
+                    else if (alreadyUsed.Count > 0)
+                    {
+                        score = float.MaxValue;
+                        foreach (var u in alreadyUsed) score = Mathf.Min(score, (u - neutral[i]).sqrMagnitude);
+                    }
+                    else score = -i; // first team: keep the map author's order
+                    if (score > bestScore) { bestScore = score; best = i; }
+                }
+                result.Add(neutral[best]);
+                neutral.RemoveAt(best);
             }
 
             // Reuse this team's own spawns with an offset if there are more players than spawns.
@@ -546,6 +590,12 @@ namespace Spheres
             return result;
         }
 
+        static bool IsUsed(Vector3 p, List<Vector3> used)
+        {
+            for (int i = 0; i < used.Count; i++) if ((used[i] - p).sqrMagnitude < 0.5f) return true;
+            return false;
+        }
+
         List<Vector3> GenerateSpawns(int samples)
         {
             var list = new List<Vector3>();
@@ -558,6 +608,7 @@ namespace Spheres
                 if (info == null || info.Temporary || info.Type.DamagePerSecond > 0f || info.Type.Destructible) continue;
                 if (hit.normal.y < 0.7f) continue;
                 if (Physics.CheckSphere(hit.point + Vector3.up * 1.2f, 0.6f, ~0, QueryTriggerInteraction.Ignore)) continue;
+                if (Mechanism.All.Count > 0 && Mechanism.AnyDangerAt(hit.point + Vector3.up * 0.6f, 2f)) continue;
                 list.Add(hit.point + Vector3.up * 0.05f);
             }
             return list;

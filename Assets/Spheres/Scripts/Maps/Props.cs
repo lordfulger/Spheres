@@ -167,7 +167,7 @@ namespace Spheres
             else if (k.Cylinder)
             {
                 var cyl = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                Destroy(cyl.GetComponent<Collider>());
+                DestroyImmediate(cyl.GetComponent<Collider>());
                 cyl.name = "Barrel";
                 cyl.transform.SetParent(transform, false);
                 cyl.transform.localScale = new Vector3(k.Size.x, k.Size.y * 0.5f, k.Size.z);
@@ -177,7 +177,7 @@ namespace Spheres
                 foreach (float yy in new[] { -0.3f, 0.3f })
                 {
                     var b = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                    Destroy(b.GetComponent<Collider>());
+                    DestroyImmediate(b.GetComponent<Collider>());
                     b.transform.SetParent(transform, false);
                     b.transform.localPosition = new Vector3(0f, yy * k.Size.y, 0f);
                     b.transform.localScale = new Vector3(k.Size.x * 1.04f, 0.05f, k.Size.z * 1.04f);
@@ -186,7 +186,7 @@ namespace Spheres
                 if (Mats.GlowAvailable)
                 {
                     var g = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                    Destroy(g.GetComponent<Collider>());
+                    DestroyImmediate(g.GetComponent<Collider>());
                     g.transform.SetParent(transform, false);
                     g.transform.localScale = new Vector3(k.Size.x * 1.02f, 0.06f, k.Size.z * 1.02f);
                     var r = g.GetComponent<MeshRenderer>();
