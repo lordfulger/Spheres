@@ -19,6 +19,17 @@ namespace Spheres
 
         public bool VoteRunning => VoteMaps.Count > 0;
 
+        void ClearMapVote()
+        {
+            bool had = VoteMaps.Count > 0;
+            VoteMaps.Clear();
+            VoteNames.Clear();
+            Votes.Clear();
+            botVoteAt.Clear();
+            votePadPrev.Clear();
+            if (had) VoteChanged?.Invoke();
+        }
+
         void StartMapVote()
         {
             VoteMaps.Clear();
@@ -59,13 +70,18 @@ namespace Spheres
         void UpdateMapVote(float dt)
         {
             if (!VoteRunning) return;
-            foreach (var key in botVoteAt.Keys.ToList())
+            if (botVoteAt.Count == 0) return;
+            botVoteKeys.Clear();
+            botVoteKeys.AddRange(botVoteAt.Keys);
+            foreach (var key in botVoteKeys)
             {
-                botVoteAt[key] -= dt;
-                if (botVoteAt[key] > 0f) continue;
+                float left = botVoteAt[key] - dt;
+                if (left > 0f) { botVoteAt[key] = left; continue; }
                 botVoteAt.Remove(key);
-                var bot = Players.FirstOrDefault(p => p.Index == key);
+                Player bot = null;
+                foreach (var p in Players) if (p.Index == key) { bot = p; break; }
                 if (bot != null) CastVote(bot, Random.Range(0, VoteMaps.Count));
+                if (!VoteRunning) return;
             }
         }
 
@@ -96,6 +112,7 @@ namespace Spheres
         }
 
         readonly HashSet<int> votePadPrev = new HashSet<int>();
+        readonly List<int> botVoteKeys = new List<int>();
 
         /// <summary>Host: the winning map id (ties broken randomly), or null when no vote ran.</summary>
         string ResolveMapVote()

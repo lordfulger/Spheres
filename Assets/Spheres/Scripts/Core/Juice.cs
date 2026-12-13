@@ -200,6 +200,7 @@ namespace Spheres
             var r = go.GetComponent<MeshRenderer>();
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             r.receiveShadows = false;
+            OwnedAssets.Attach(go, mat, mesh); // a new dome is built with every map; free it with the map
             return go;
         }
 
@@ -237,6 +238,7 @@ namespace Spheres
             var stars = Prim.Create(mesh, "Stars", parent, Vector3.zero, Vector3.one, mat);
             stars.transform.position = center;
             stars.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            OwnedAssets.Attach(stars, mat, mesh);
 
             // Sun glow opposite the light direction.
             var sunDir = -(Quaternion.Euler(52f, -35f, 0f) * Vector3.forward);
@@ -245,6 +247,7 @@ namespace Spheres
             sunMat.renderQueue = 1002;
             var sun = Prim.Create(Prim.CubeMesh, "SunGlow", parent, Vector3.zero, Vector3.one, sunMat);
             sun.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            OwnedAssets.Attach(sun, sunMat); // the cube mesh is shared: only the material is owned
             sun.transform.position = center + sunDir * 360f;
             sun.transform.rotation = Quaternion.LookRotation(sunDir);
             sun.transform.localScale = new Vector3(70f, 70f, 0.1f);
@@ -287,6 +290,7 @@ namespace Spheres
             mat.mainTexture = Glow;
             r.sharedMaterial = mat;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            OwnedAssets.Attach(go, mat);
             ps.Simulate(8f, true, true);
             ps.Play();
             return ps;

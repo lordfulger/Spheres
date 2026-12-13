@@ -16,6 +16,17 @@ namespace Spheres
         Camera cam;
         readonly RenderTexture[] mips = new RenderTexture[8];
 
+        // Property ids (hashing the names on every frame for every camera adds up in split screen).
+        static readonly int IdBloomParams = Shader.PropertyToID("_BloomParams");
+        static readonly int IdBloomTex = Shader.PropertyToID("_BloomTex");
+        static readonly int IdAOParams = Shader.PropertyToID("_AOParams");
+        static readonly int IdAOTex = Shader.PropertyToID("_AOTex");
+        static readonly int IdFogParams = Shader.PropertyToID("_FogParams");
+        static readonly int IdFogColor = Shader.PropertyToID("_FogColor");
+        static readonly int IdGradeParams = Shader.PropertyToID("_GradeParams");
+        static readonly int IdTint = Shader.PropertyToID("_Tint");
+        static readonly int IdLift = Shader.PropertyToID("_Lift");
+
         public static float BloomIntensity = 0.65f;
         public static float Exposure = 1.05f;
         public static float Contrast = 1.07f;
@@ -69,7 +80,7 @@ namespace Spheres
             int w = Mathf.Max(1, src.width / 2), h = Mathf.Max(1, src.height / 2);
             int iterations = Mathf.Clamp(Mathf.FloorToInt(Mathf.Log(Mathf.Min(w, h), 2f)) - 2, 1, ultra ? 7 : 5);
             float flash = o.reduceFlashes ? 0.55f : 1f;
-            mat.SetVector("_BloomParams", new Vector4(1.0f, 0.5f, BloomIntensity * flash, 0f));
+            mat.SetVector(IdBloomParams, new Vector4(1.0f, 0.5f, BloomIntensity * flash, 0f));
             mips[0] = RenderTexture.GetTemporary(w, h, 0, fmt);
             Graphics.Blit(src, mips[0], mat, 0);
             for (int i = 1; i < iterations; i++)
@@ -85,7 +96,7 @@ namespace Spheres
                 RenderTexture.ReleaseTemporary(mips[i]);
                 mips[i] = null;
             }
-            mat.SetTexture("_BloomTex", mips[0]);
+            mat.SetTexture(IdBloomTex, mips[0]);
 
             // ---- Ambient occlusion (High/Ultra).
             RenderTexture ao = null;
@@ -94,12 +105,12 @@ namespace Spheres
                 var aoFmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8) ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
                 int aw = ultra ? src.width : src.width / 2, ah = ultra ? src.height : src.height / 2;
                 var raw = RenderTexture.GetTemporary(aw, ah, 0, aoFmt);
-                mat.SetVector("_AOParams", new Vector4(0.9f, 0.85f, ultra ? 14f : 8f, 90f));
+                mat.SetVector(IdAOParams, new Vector4(0.9f, 0.85f, ultra ? 14f : 8f, 90f));
                 Graphics.Blit(src, raw, mat, 4);
                 ao = RenderTexture.GetTemporary(aw, ah, 0, aoFmt);
                 Graphics.Blit(raw, ao, mat, 5);
                 RenderTexture.ReleaseTemporary(raw);
-                mat.SetTexture("_AOTex", ao);
+                mat.SetTexture(IdAOTex, ao);
                 mat.EnableKeyword("SPHERES_AO");
             }
             else mat.DisableKeyword("SPHERES_AO");
@@ -110,17 +121,17 @@ namespace Spheres
             {
                 float size = Mathf.Max(map.FullBounds.size.x, map.FullBounds.size.z);
                 float dens = Mathf.Max(0.2f, Weather.FogDensity);
-                mat.SetVector("_FogParams", new Vector4(size * 0.8f / dens, size * 4.5f / dens, Mathf.Clamp01(0.45f * Mathf.Sqrt(dens)), 0f));
+                mat.SetVector(IdFogParams, new Vector4(size * 0.8f / dens, size * 4.5f / dens, Mathf.Clamp01(0.45f * Mathf.Sqrt(dens)), 0f));
                 var fc = map.FogColor;
-                mat.SetColor("_FogColor", QualitySettings.activeColorSpace == ColorSpace.Linear ? fc.linear : fc);
+                mat.SetColor(IdFogColor, QualitySettings.activeColorSpace == ColorSpace.Linear ? fc.linear : fc);
                 mat.EnableKeyword("SPHERES_FOG");
             }
             else mat.DisableKeyword("SPHERES_FOG");
 
             // ---- Grade + tonemap.
-            mat.SetVector("_GradeParams", new Vector4(Exposure, Contrast, Saturation, Vignette));
-            mat.SetVector("_Tint", new Vector4(1.02f, 1f, 0.98f, ultra && !o.reduceFlashes ? 0.0022f : 0f));
-            mat.SetVector("_Lift", new Vector4(0.004f, 0.006f, 0.014f, 0f));
+            mat.SetVector(IdGradeParams, new Vector4(Exposure, Contrast, Saturation, Vignette));
+            mat.SetVector(IdTint, new Vector4(1.02f, 1f, 0.98f, ultra && !o.reduceFlashes ? 0.0022f : 0f));
+            mat.SetVector(IdLift, new Vector4(0.004f, 0.006f, 0.014f, 0f));
             Graphics.Blit(src, dst, mat, 3);
 
             RenderTexture.ReleaseTemporary(mips[0]);

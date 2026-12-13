@@ -180,6 +180,19 @@ namespace Spheres
             picksPerRound = Mathf.Clamp(picksPerRound, 0, 10);
             startingPicks = Mathf.Clamp(startingPicks, 0, 10);
             pickTimer = Mathf.Clamp(pickTimer, 0f, 600f);
+            // Round goals of 0 (old prefs, mods, a bad network packet) would end every round on its first frame.
+            killsToWinRound = Mathf.Clamp(killsToWinRound, 1, 200);
+            goalsToWinRound = Mathf.Clamp(goalsToWinRound, 1, 100);
+            hillSeconds = Mathf.Clamp(hillSeconds, 1f, 3600f);
+            orbSeconds = Mathf.Clamp(orbSeconds, 1f, 3600f);
+            infectionSeconds = Mathf.Clamp(infectionSeconds, 5f, 3600f);
+            pointsToWinRound = Mathf.Clamp(pointsToWinRound, 1, 9);
+            curseLead = Mathf.Clamp(curseLead, 1, 50);
+            roundTimeLimit = Mathf.Max(0f, roundTimeLimit);
+            borderShrinkAfter = Mathf.Max(0f, borderShrinkAfter);
+            borderShrinkDuration = Mathf.Max(1f, borderShrinkDuration);
+            volume = Mathf.Clamp01(volume);
+            musicVolume = Mathf.Clamp01(musicVolume);
             if (string.IsNullOrWhiteSpace(onlineName)) onlineName = "Player";
             if (onlinePort <= 0 || onlinePort > 65535) onlinePort = 27015;
             if (lastJoinAddress == null) lastJoinAddress = "127.0.0.1";

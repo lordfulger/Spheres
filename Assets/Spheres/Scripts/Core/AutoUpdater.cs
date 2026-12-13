@@ -177,11 +177,15 @@ namespace Spheres
                         "while kill -0 " + macPid + " 2>/dev/null; do sleep 1; done\n" +
                         "STAGE=\"" + staging + "\"\n" +
                         "rm -rf \"$STAGE\" && mkdir -p \"$STAGE\"\n" +
-                        "ditto -x -k \"" + zip + "\" \"$STAGE\" || exit 1\n" +
+                        "ditto -x -k \"" + zip + "\" \"$STAGE\" || { open \"" + app + "\"; exit 1; }\n" +
                         "NEWAPP=$(find \"$STAGE\" -maxdepth 3 -name \"*.app\" -type d | head -1)\n" +
-                        "[ -z \"$NEWAPP\" ] && exit 1\n" +
-                        "rm -rf \"" + app + "\"\n" +
-                        "ditto \"$NEWAPP\" \"" + app + "\"\n" +
+                        "[ -z \"$NEWAPP\" ] && { open \"" + app + "\"; exit 1; }\n" +
+                        // Keep the old app until the new one is fully copied, so a failed copy can't leave no game at all.
+                        "OLD=\"" + app + ".old\"\n" +
+                        "rm -rf \"$OLD\"\n" +
+                        "mv \"" + app + "\" \"$OLD\" || { open \"" + app + "\"; exit 1; }\n" +
+                        "if ! ditto \"$NEWAPP\" \"" + app + "\"; then rm -rf \"" + app + "\"; mv \"$OLD\" \"" + app + "\"; open \"" + app + "\"; exit 1; fi\n" +
+                        "rm -rf \"$OLD\"\n" +
                         "xattr -dr com.apple.quarantine \"" + app + "\" 2>/dev/null\n" +
                         "chmod -R u+x \"" + app + "/Contents/MacOS\" 2>/dev/null\n" +
                         "open \"" + app + "\"\n" +

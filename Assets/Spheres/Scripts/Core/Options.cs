@@ -62,13 +62,27 @@ namespace Spheres
                 if (PlayerPrefs.HasKey(PrefsKey))
                 {
                     var o = JsonUtility.FromJson<Options>(PlayerPrefs.GetString(PrefsKey));
-                    if (o != null) { Loc.SetLanguage(o.language); return o; }
+                    if (o != null) { o.Validate(); Loc.SetLanguage(o.language); return o; }
                 }
             }
             catch (Exception e) { Debug.LogException(e); }
             Loc.SetLanguage("");
-            // Phones start on Medium graphics (shorter shadows, less anti-aliasing) to stay smooth and cool.
-            return Application.isMobilePlatform ? new Options { quality = 1 } : new Options();
+            // Phones start on Medium graphics (shorter shadows, less anti-aliasing) and 60 fps to stay smooth and cool.
+            return Application.isMobilePlatform ? new Options { quality = 1, fpsCap = 60 } : new Options();
+        }
+
+        /// <summary>Clamp values read from disk (hand-edited or older prefs) into the ranges the menus offer.</summary>
+        public void Validate()
+        {
+            quality = Mathf.Clamp(quality, 0, QualityNames.Length - 1);
+            windowMode = Mathf.Clamp(windowMode, 0, WindowModes.Length - 1);
+            colorPalette = Mathf.Clamp(colorPalette, 0, PaletteNames.Length - 1);
+            fpsCap = Mathf.Clamp(fpsCap, 0, 1000);
+            uiScale = uiScale > 0f ? Mathf.Clamp(uiScale, 0.5f, 2f) : 1f;
+            screenShake = Mathf.Clamp(screenShake, 0f, 2f);
+            rumble = Mathf.Clamp(rumble, 0f, 2f);
+            fovOffset = Mathf.Clamp(fovOffset, -30f, 30f);
+            if (language == null) language = "";
         }
 
         public static Resolution[] Resolutions
@@ -141,11 +155,12 @@ namespace Spheres
     public static class Toasts
     {
         struct Toast { public string Title, Body; public Color Color; public float Time; }
+        // Toast titles are built once when shown, not on every OnGUI event.
         static readonly List<Toast> toasts = new List<Toast>();
 
         public static void Show(string title, string body = "", Color? color = null)
         {
-            toasts.Add(new Toast { Title = title, Body = body ?? "", Color = color ?? UIKit.Accent, Time = UnityEngine.Time.unscaledTime });
+            toasts.Add(new Toast { Title = "<b>" + Loc.T(title) + "</b>", Body = body ?? "", Color = color ?? UIKit.Accent, Time = UnityEngine.Time.unscaledTime });
             if (toasts.Count > 5) toasts.RemoveAt(0);
             Sfx.Play("ui", 0.5f, 0f);
         }
@@ -163,7 +178,7 @@ namespace Spheres
                 var r = new Rect(UIKit.Size.x - 360f + slide, y - 64f, 340f, 60f);
                 UIKit.Fill(r, new Color(0.06f, 0.07f, 0.1f, 0.92f));
                 UIKit.Fill(new Rect(r.x, r.y, 5f, r.height), t.Color);
-                UIKit.Text(new Rect(r.x + 14f, r.y + 6f, r.width - 20f, 24f), "<b>" + Loc.T(t.Title) + "</b>", UIKit.Label, Color.white);
+                UIKit.Text(new Rect(r.x + 14f, r.y + 6f, r.width - 20f, 24f), t.Title, UIKit.Label, Color.white);
                 UIKit.Text(new Rect(r.x + 14f, r.y + 32f, r.width - 20f, 22f), t.Body, UIKit.Small, UIKit.Muted);
                 y -= 70f;
             }

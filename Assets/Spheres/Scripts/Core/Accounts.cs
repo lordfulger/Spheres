@@ -34,15 +34,20 @@ namespace Spheres
         string idToken;
         float tokenExpires;
         float uploadAt = -1f;
+        float uploadRetry = 30f;
+        /// <summary>Bumped on sign-out so a request still in flight can't sign the player back in.</summary>
+        int generation;
+        static string projectId;
 
         /// <summary>The Unity Cloud project id: from linking the project, or Resources/SpheresOnline.txt.</summary>
         public static string ProjectId
         {
             get
             {
-                if (!string.IsNullOrEmpty(Application.cloudProjectId)) return Application.cloudProjectId;
+                if (projectId != null) return projectId; // read once (the menus ask every frame)
+                if (!string.IsNullOrEmpty(Application.cloudProjectId)) return projectId = Application.cloudProjectId;
                 var asset = Resources.Load<TextAsset>("SpheresOnline");
-                return asset != null ? asset.text.Trim() : "";
+                return projectId = asset != null ? asset.text.Trim() : "";
             }
         }
 
@@ -73,7 +78,12 @@ namespace Spheres
         void Update()
         {
             if (!SignedIn) return;
-            if (Time.unscaledTime > tokenExpires - 120f && !Busy) StartCoroutine(Resume());
+            if (Time.unscaledTime > tokenExpires - 120f && !Busy)
+            {
+                // Back off before the next attempt so a failing refresh can't fire every frame.
+                tokenExpires = Time.unscaledTime + 120f + 60f;
+                StartCoroutine(Resume());
+            }
             if (uploadAt > 0f && Time.unscaledTime > uploadAt && !Busy)
             {
                 uploadAt = -1f;
@@ -114,6 +124,9 @@ namespace Spheres
         public void SignOut()
         {
             if (SignedIn && !Busy) StartCoroutine(Upload());
+            generation++;
+            Busy = false;
+            uploadAt = -1f;
             idToken = null;
             PlayerId = "";
             Username = "";
@@ -139,10 +152,13 @@ namespace Spheres
             string bad = CheckUsername(username) ?? (creating ? CheckPassword(password) : null);
             if (bad != null) { Error = bad; yield break; }
             Busy = true;
+            int gen = generation;
             Status = creating ? "Creating your account..." : "Signing in...";
             string body = JsonUtility.ToJson(new Credentials { username = username, password = password });
             AuthResponse auth = null;
             yield return Post(AuthBase + path, body, null, r => auth = r);
+            if (gen != generation) yield break; // signed out meanwhile
+            if (auth == null && Status != "") Status = "";
             if (auth != null)
             {
                 Accept(auth, username);
@@ -156,12 +172,19 @@ namespace Spheres
         {
             if (Busy) yield break;
             string session = PlayerPrefs.GetString(SessionKey, "");
-            if (string.IsNullOrEmpty(session)) yield break;
+            if (string.IsNullOrEmpty(session))
+            {
+                if (SignedIn) ExpireLocally("Your sign-in expired. Sign in again to keep your profile backed up.");
+                yield break;
+            }
             Busy = true;
+            int gen = generation;
             bool first = !SignedIn;
             Status = first ? "Signing in..." : Status;
             AuthResponse auth = null;
-            yield return Post(AuthBase + "session-token", JsonUtility.ToJson(new SessionRequest { sessionToken = session }), null, r => auth = r);
+            long code = 0;
+            yield return Post(AuthBase + "session-token", JsonUtility.ToJson(new SessionRequest { sessionToken = session }), null, r => auth = r, c => code = c);
+            if (gen != generation) yield break; // signed out meanwhile
             if (auth != null)
             {
                 Accept(auth, PlayerPrefs.GetString(UserKey, ""));
@@ -174,10 +197,23 @@ namespace Spheres
             else if (first)
             {
                 // The saved session expired or was revoked: ask for the password again.
-                PlayerPrefs.DeleteKey(SessionKey);
+                if (code != 0) PlayerPrefs.DeleteKey(SessionKey); // offline: keep it and try again next launch
                 Status = "";
             }
+            else if (code == 400 || code == 401 || code == 403 || code == 404)
+            {
+                // A background refresh was rejected: the session is gone, so stop using the stale token.
+                PlayerPrefs.DeleteKey(SessionKey);
+                ExpireLocally("Your sign-in expired. Sign in again to keep your profile backed up.");
+            }
             Busy = false;
+        }
+
+        void ExpireLocally(string message)
+        {
+            idToken = null;
+            uploadAt = -1f;
+            Status = message;
         }
 
         void Accept(AuthResponse auth, string username)
@@ -235,15 +271,21 @@ namespace Spheres
             string url = CloudSaveBase + ProjectId + "/players/" + PlayerId + "/items";
             bool ok = false;
             yield return Send(url, "POST", body, idToken, _ => ok = true);
-            if (ok) LastSync = DateTime.Now;
+            if (ok) { LastSync = DateTime.Now; uploadRetry = 30f; }
+            else if (SignedIn && uploadAt < 0f)
+            {
+                // Try again later (backing off up to 10 minutes) so a dropped connection doesn't lose the backup.
+                uploadAt = Time.unscaledTime + uploadRetry;
+                uploadRetry = Mathf.Min(uploadRetry * 2f, 600f);
+            }
         }
 
         // ---------------------------------------------------------------- HTTP
 
-        IEnumerator Post(string url, string body, string bearer, Action<AuthResponse> done)
+        IEnumerator Post(string url, string body, string bearer, Action<AuthResponse> done, Action<long> failCode = null)
         {
             string text = null;
-            yield return Send(url, "POST", body, bearer, t => text = t);
+            yield return Send(url, "POST", body, bearer, t => text = t, failCode);
             if (text == null) yield break;
             AuthResponse r = null;
             try { r = JsonUtility.FromJson<AuthResponse>(text); }
@@ -254,7 +296,7 @@ namespace Spheres
 
         IEnumerator Get(string url, Action<string> done) => Send(url, "GET", null, idToken, done);
 
-        IEnumerator Send(string url, string method, string body, string bearer, Action<string> done)
+        IEnumerator Send(string url, string method, string body, string bearer, Action<string> done, Action<long> failCode = null)
         {
             using (var req = new UnityWebRequest(url, method))
             {
@@ -286,6 +328,7 @@ namespace Spheres
                 catch (Exception) { }
                 Error = Friendly(req.responseCode, detail);
                 Status = "";
+                failCode?.Invoke(req.responseCode);
                 Debug.LogWarning("[Spheres] Account request failed (" + req.responseCode + "): " + req.downloadHandler.text);
             }
         }
