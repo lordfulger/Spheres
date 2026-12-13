@@ -1,7 +1,8 @@
 // Optional Steam support. Compiled only when the SPHERES_STEAM scripting define is set and the
 // Facepunch.Steamworks DLLs are in Assets/Plugins (see docs/STEAM.md). Without it, the stubs at the
 // bottom keep the rest of the game compiling and the Steam menu entries hidden.
-#if SPHERES_STEAM
+// Never on mobile, even if the define leaks into those platforms' settings (Facepunch is desktop-only).
+#if SPHERES_STEAM && !UNITY_ANDROID && !UNITY_IOS
 using System;
 using System.Collections.Generic;
 using Steamworks;

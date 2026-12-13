@@ -26,8 +26,19 @@ namespace Spheres.Net
 
         /// <summary>Host: every Fx/Sfx call during a match is mirrored to clients.</summary>
         public static bool Mirroring =>
-            Instance != null && Instance.Role == NetRole.Host && Instance.remotes.Values.Any(r => r.Welcomed) &&
+            Instance != null && Instance.Role == NetRole.Host && Instance.HasWelcomedRemote() &&
             GameManager.Instance != null && GameManager.Instance.InMatch;
+
+        /// <summary>True while a host sync (full match rebuild) is re-applying cards on a client, so
+        /// card-picked listeners can skip announcements for cards that were picked earlier.</summary>
+        public static bool ApplyingSync { get; private set; }
+
+        // Called for every Fx/Sfx on the host: no LINQ (it allocated an enumerator per effect).
+        bool HasWelcomedRemote()
+        {
+            foreach (var r in remotes.Values) if (r.Welcomed) return true;
+            return false;
+        }
 
         public static readonly HashSet<string> MirroredSounds = new HashSet<string>
             { "shoot", "hit", "block", "jump", "bounce", "explode", "death", "border", "zap", "win" };
@@ -44,6 +55,8 @@ namespace Spheres.Net
             /// <summary>Kicked/rejected: don't offer a reconnect, close after a short grace period.</summary>
             public bool Removed;
             public float CloseAt = -1f;
+            /// <summary>Host-side rate limit for pings/chat (the client's own cooldown can't be trusted).</summary>
+            public float NextSignalAt;
         }
 
         /// <summary>Reconnect token → player index for clients that dropped mid-match.</summary>
@@ -66,7 +79,19 @@ namespace Spheres.Net
         NetWriter fxBody;
         int fxCount;
         public int Port => server != null ? server.Port : 0;
-        public int ClientCount => remotes.Values.Count(r => r.Welcomed && r.Conn.Connected);
+        public int ClientCount
+        {
+            get
+            {
+                int n = 0;
+                foreach (var r in remotes.Values) if (r.Welcomed && r.Conn.Connected) n++;
+                return n;
+            }
+        }
+        readonly List<Remote> remoteScratch = new List<Remote>();
+        readonly NetWriter snapshotWriter = new NetWriter(Msg.Snapshot);
+        readonly NetWriter fxPacket = new NetWriter(Msg.Fx);
+        readonly NetWriter inputWriter = new NetWriter(Msg.Input);
 
         // ---- client state
         NetConnector connector;
@@ -127,6 +152,8 @@ namespace Spheres.Net
             GameEvents.RoundStarted -= OnRoundStarted;
             GameEvents.CardPicked -= OnCardPicked;
             GameEvents.PickPhaseStarted -= OnPickPhaseStarted;
+            if (voteHooked && GameManager.Instance != null) GameManager.Instance.VoteChanged -= OnVoteChanged;
+            voteHooked = false;
             Shutdown();
             if (Instance == this) Instance = null;
         }
@@ -200,18 +227,22 @@ namespace Spheres.Net
             foreach (var c in server.Accept())
                 remotes[c.Id] = new Remote { Conn = c };
 
-            foreach (var r in remotes.Values.ToList())
+            remoteScratch.Clear();
+            remoteScratch.AddRange(remotes.Values);
+            foreach (var r in remoteScratch)
             {
                 if (r.CloseAt > 0f && Time.unscaledTime >= r.CloseAt) r.Conn.Close("removed by host");
-                // Half-open connections: clients send input at 60 Hz and pings at 1 Hz.
-                if (r.Conn.Connected && r.Conn.IdleSeconds > (r.Welcomed ? 8.0 : 15.0)) r.Conn.Close("timed out");
                 inbox.Clear();
                 r.Conn.Poll(inbox);
                 foreach (var m in inbox)
                 {
+                    if (!r.Conn.Connected) break;
                     try { HostHandle(r, new NetReader(m)); }
                     catch (Exception e) { Debug.LogWarning("[Spheres.Net] Bad message from " + r.Conn.EndPoint + ": " + e.Message); }
                 }
+                // Half-open connections: clients send input at 60 Hz and pings at 1 Hz. Checked after polling so a
+                // long frame (map load, window drag, app paused) doesn't drop clients whose data is already waiting.
+                if (r.Conn.Connected && r.Conn.IdleSeconds > (r.Welcomed ? 8.0 : 15.0)) r.Conn.Close("timed out");
                 if (!r.Conn.Connected) HostDrop(r);
             }
 
@@ -233,6 +264,7 @@ namespace Spheres.Net
         {
             remotes.Remove(r.Conn.Id);
             if (!r.Welcomed) return;
+            r.Welcomed = false; // only drop once (a reconnect can drop the stale link early)
             int id = r.Conn.Id;
             if (Gm.InMatch && !r.Removed)
                 foreach (var p in Gm.Players)
@@ -249,12 +281,14 @@ namespace Spheres.Net
             {
                 case Msg.Hello:
                 {
+                    if (r.Welcomed || r.Removed) break; // duplicate Hello would add a second lobby slot
                     int protocol = m.Int();
                     string version = m.Str();
                     string name = m.Str().Trim();
                     string hat = m.Str(); // encoded CharacterLook
                     int token = m.Int();
                     string content = m.Str();
+                    if (hat != null && hat.Length > 256) hat = hat.Substring(0, 256);
                     if (name.Length == 0) name = "Player " + id;
                     if (name.Length > 16) name = name.Substring(0, 16);
                     if (protocol != NetConst.Protocol || version != SpheresAPI.GameVersion)
@@ -262,6 +296,15 @@ namespace Spheres.Net
                         SendReject(r.Conn, "Version mismatch: host runs " + SpheresAPI.GameVersion);
                         r.Conn.Close("version mismatch");
                         return;
+                    }
+                    if (Gm.InMatch && token != 0 && !droppedPlayers.ContainsKey(token))
+                    {
+                        // Reconnecting before we noticed the old link died: retire it now so the player is handed
+                        // back instead of joining as a second fighter (and the old link later queuing a bot).
+                        foreach (var old in remotes.Values)
+                            if (old != r && old.Welcomed && old.Token == token) { remoteScratch2.Add(old); break; }
+                        foreach (var old in remoteScratch2) { old.Conn.Close("replaced by reconnect"); HostDrop(old); }
+                        remoteScratch2.Clear();
                     }
                     if (Gm.InMatch && token != 0 && droppedPlayers.TryGetValue(token, out int playerIndex))
                     {
@@ -320,10 +363,11 @@ namespace Spheres.Net
                 }
                 case Msg.Input:
                 {
-                    var move = m.Vec3();
-                    var aim = m.Vec3();
+                    // Untrusted: a NaN here would poison the host's physics and every snapshot.
+                    var move = m.FiniteVec3(10f);
+                    var aim = m.FiniteVec3();
                     int buttons = m.Byte();
-                    float rtt = m.Float();
+                    float rtt = m.FiniteFloat();
                     foreach (var p in Gm.Players)
                         if (p.Input is NetworkInput ni && ni.Owner == id)
                         {
@@ -339,19 +383,21 @@ namespace Spheres.Net
                 {
                     int playerIndex = m.Byte();
                     int kind = m.Byte();
-                    var pos = m.Vec3();
+                    var pos = m.FiniteVec3();
                     int phrase = m.Byte();
                     int target = m.Byte();
-                    var p = Gm.Players.FirstOrDefault(x => x.Index == playerIndex);
+                    if (Time.unscaledTime < r.NextSignalAt) break;
+                    var p = FindPlayer(playerIndex);
                     if (p == null || !(p.Input is NetworkInput owner) || owner.Owner != id) break;
-                    Signals.Receive(p, (SignalKind)Mathf.Clamp(kind, 0, 2), pos, phrase, Gm.Players.FirstOrDefault(x => x.Index == target));
+                    r.NextSignalAt = Time.unscaledTime + 0.25f;
+                    Signals.Receive(p, (SignalKind)Mathf.Clamp(kind, 0, 2), pos, phrase, FindPlayer(target));
                     break;
                 }
                 case Msg.MapVote:
                 {
                     int playerIndex = m.Byte();
                     int choice = m.Byte();
-                    var p = Gm.Players.FirstOrDefault(x => x.Index == playerIndex);
+                    var p = FindPlayer(playerIndex);
                     if (p == null || !(p.Input is NetworkInput owner) || owner.Owner != id) break;
                     Gm.CastVote(p, choice);
                     break;
@@ -370,6 +416,8 @@ namespace Spheres.Net
                 }
             }
         }
+
+        readonly List<Remote> remoteScratch2 = new List<Remote>();
 
         int PickTeam()
         {
@@ -518,7 +566,8 @@ namespace Spheres.Net
 
         byte[] BuildSnapshot()
         {
-            var w = new NetWriter(Msg.Snapshot);
+            // Built 30 times a second: reuse one writer so only the final array is allocated.
+            var w = snapshotWriter.Reset(Msg.Snapshot);
             w.Byte((int)Gm.State).Float(Gm.StateTime).UShort(Gm.RoundNumber).Float(Gm.RoundTime)
              .SByte(Gm.LastRoundWinner).SByte(Gm.MatchWinner);
             for (int i = 0; i < Teams.Max; i++) w.Byte(Gm.TeamScores[i]);
@@ -539,20 +588,28 @@ namespace Spheres.Net
                             | (p.IsPoisoned ? 16 : 0) | (p.InvulnerableTimer > 0f ? 32 : 0) | (p.Weapon.Reloading ? 64 : 0)
                             | (p.IsStunned ? 128 : 0);
                 float cd = p.BlockCooldownTimer / Mathf.Max(0.01f, p.GetStat(Stat.BlockCooldown));
-                w.Byte(p.Index).Vec3(p.transform.position).Vec3(p.Velocity).Float(yaw).Float(pitch).Float(p.Health)
+                var v = p.Velocity;
+                w.Byte(p.Index).Vec3(p.transform.position).Half(v.x).Half(v.y).Half(v.z).Float(yaw).Float(pitch).Float(p.Health)
                  .Byte(flags).Byte(p.Weapon.Ammo).Unit(p.Weapon.ReloadProgress).Unit(cd).Byte(p.LivesRemaining)
                  .UShort(p.Kills).UShort(p.Deaths).Float(p.DamageDealt).Float(p.Barrier).Byte(p.Team).Byte(p.LastAttacker != null ? p.LastAttacker.Index : 255);
             }
 
-            int count = Mathf.Min(Bullet.Active.Count, 400);
+            // Over the cap, send the newest bullets (Active is oldest-first): fresh shots matter most.
+            var active = Bullet.Active;
+            int count = Mathf.Min(active.Count, MaxSnapshotBullets);
+            int first = active.Count - count;
             w.UShort(count);
-            for (int i = 0; i < count; i++)
+            for (int i = first; i < active.Count; i++)
             {
-                var b = Bullet.Active[i];
-                w.Int(b.NetId).Vec3(b.Position).Vec3(b.Velocity).Float(b.Radius).Color(b.Color);
+                var b = active[i];
+                var bv = b.Velocity;
+                // 28 bytes per bullet: velocity and radius only steer client-side smoothing, so halves are plenty.
+                w.Int(b.NetId).Vec3(b.Position).Half(bv.x).Half(bv.y).Half(bv.z).Half(b.Radius).Color(b.Color);
             }
             return w.ToArray();
         }
+
+        const int MaxSnapshotBullets = 400;
 
         byte[] BuildPickState()
         {
@@ -700,14 +757,13 @@ namespace Spheres.Net
 
         void FlushFx()
         {
-            if (fxBody == null) return;
-            var body = fxBody.ToArray();
+            if (fxBody == null || fxCount == 0) return;
             int count = fxCount;
-            fxBody = null;
             fxCount = 0;
-            if (remotes.Count == 0 || count == 0) return;
-            var w = new NetWriter(Msg.Fx).UShort(count).Bytes(body, 1, body.Length - 1);
-            Broadcast(w.ToArray());
+            var body = fxBody.ToArray();
+            fxBody.Reset(Msg.Fx); // keep the buffer for the next frame
+            if (remotes.Count == 0) return;
+            Broadcast(fxPacket.Reset(Msg.Fx).UShort(count).Bytes(body, 1, body.Length - 1).ToArray());
         }
 
         // ================================================================== client
@@ -803,7 +859,6 @@ namespace Spheres.Net
                 LastError = "Connection timed out";
                 host.Close("connect timeout");
             }
-            if (helloSent && host.Connected && host.IdleSeconds > 10.0) host.Close("host stopped responding");
             if (!helloSent && host.Connected)
             {
                 helloSent = true;
@@ -821,6 +876,8 @@ namespace Spheres.Net
                 catch (Exception e) { Debug.LogWarning("[Spheres.Net] Bad message from host: " + e); }
                 if (host == null) return;
             }
+            // After polling, so a long local frame (loading, paused app) doesn't count as host silence.
+            if (helloSent && host.Connected && host.IdleSeconds > 10.0) host.Close("host stopped responding");
             if (!host.Connected)
             {
                 if (string.IsNullOrEmpty(LastError)) LastError = "Disconnected: " + host.CloseReason;
@@ -906,11 +963,16 @@ namespace Spheres.Net
                     for (int i = 0; i < Teams.Max; i++) scores[i] = m.Byte();
                     ClearBulletViews();
                     Gm.ClientStartMatch(rules, infos, map);
-                    for (int i = 0; i < infos.Count; i++)
+                    ApplyingSync = true;
+                    try
                     {
-                        var p = FindPlayer(infos[i].Index);
-                        if (p != null) foreach (var id in cards[i]) p.ApplyCard(ResolveCard(id), false);
+                        for (int i = 0; i < infos.Count; i++)
+                        {
+                            var p = FindPlayer(infos[i].Index);
+                            if (p != null) foreach (var id in cards[i]) p.ApplyCard(ResolveCard(id), false);
+                        }
                     }
+                    finally { ApplyingSync = false; }
                     Gm.ClientSetState(GameState.RoundIntro, 0f, round, 0f, -1, -1, scores, false);
                     reconnectTries = 0;
                     if (!infos.Any(x => x.Local)) Toasts.Show("Spectating", "You'll join the fight next round.");
@@ -986,13 +1048,28 @@ namespace Spheres.Net
             }
         }
 
-        Player FindPlayer(int index) => Gm.Players.FirstOrDefault(p => p.Index == index);
+        // Plain loop: called per player per snapshot, and LINQ allocated a closure each time.
+        Player FindPlayer(int index)
+        {
+            var players = Gm.Players;
+            for (int i = 0; i < players.Count; i++)
+                if (players[i] != null && players[i].Index == index) return players[i];
+            return null;
+        }
+
+        static readonly Dictionary<string, CardDefinition> missingCards = new Dictionary<string, CardDefinition>();
 
         static CardDefinition ResolveCard(string id)
         {
             var c = CardRegistry.Get(id);
             if (c != null) return c;
-            return new CardDefinition(id, id, "This card comes from a mod you don't have installed.", Rarity.Common, Color.gray) { Source = "Missing mod" };
+            // Cache placeholders: pick states re-send hands 5 times a second.
+            if (!missingCards.TryGetValue(id ?? "", out c))
+            {
+                c = new CardDefinition(id, id, "This card comes from a mod you don't have installed.", Rarity.Common, Color.gray) { Source = "Missing mod" };
+                missingCards[id ?? ""] = c;
+            }
+            return c;
         }
 
         void ApplySnapshot(NetReader m)
@@ -1027,7 +1104,7 @@ namespace Spheres.Net
             {
                 int index = m.Byte();
                 var pos = m.Vec3();
-                var vel = m.Vec3();
+                var vel = new Vector3(m.Half(), m.Half(), m.Half());
                 float yaw = m.Float(), pitch = m.Float(), health = m.Float();
                 int flags = m.Byte();
                 int ammo = m.Byte();
@@ -1048,31 +1125,80 @@ namespace Spheres.Net
             }
 
             int bullets = m.UShort();
-            var seen = new HashSet<int>();
+            seenBullets.Clear();
             for (int i = 0; i < bullets; i++)
             {
                 int id = m.Int();
                 var pos = m.Vec3();
-                var vel = m.Vec3();
-                float radius = m.Float();
-                var color = m.Color();
-                seen.Add(id);
+                var vel = new Vector3(m.Half(), m.Half(), m.Half());
+                float radius = m.Half();
+                Color32 color = m.Color();
+                seenBullets.Add(id);
                 if (!bulletViews.TryGetValue(id, out var view) || view == null)
                 {
-                    var go = new GameObject("NetBullet");
-                    go.transform.position = pos;
-                    Bullet.CreateVisual(go, radius, color);
-                    view = go.AddComponent<NetBulletView>();
+                    view = SpawnBulletView(pos, radius, color);
                     bulletViews[id] = view;
+                }
+                else if (Mathf.Abs(view.Radius - radius) > 0.01f || !SameColor(view.Tint, color))
+                {
+                    // Reflected (new owner's color) and growing/shrinking bullets change look mid-flight.
+                    if (view.Visual != null) Bullet.UpdateVisual(view.Visual, view.gameObject, radius, color);
+                    view.Radius = radius;
+                    view.Tint = color;
                 }
                 view.Target = pos;
                 view.Velocity = vel;
             }
-            foreach (var id in bulletViews.Keys.Where(k => !seen.Contains(k)).ToList())
+            staleBullets.Clear();
+            foreach (var kv in bulletViews)
+                if (!seenBullets.Contains(kv.Key)) staleBullets.Add(kv.Key);
+            foreach (var id in staleBullets)
             {
-                if (bulletViews[id] != null) Destroy(bulletViews[id].gameObject);
+                RecycleBulletView(bulletViews[id]);
                 bulletViews.Remove(id);
             }
+        }
+
+        readonly HashSet<int> seenBullets = new HashSet<int>();
+        readonly List<int> staleBullets = new List<int>();
+        readonly Stack<NetBulletView> bulletViewPool = new Stack<NetBulletView>();
+        Transform bulletViewRoot;
+
+        static bool SameColor(Color32 a, Color32 b) => a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+
+        /// <summary>Client bullet visuals are pooled: busy fights spawn and retire hundreds per second.</summary>
+        NetBulletView SpawnBulletView(Vector3 pos, float radius, Color32 color)
+        {
+            NetBulletView view = null;
+            while (view == null && bulletViewPool.Count > 0) view = bulletViewPool.Pop();
+            if (view == null)
+            {
+                if (bulletViewRoot == null) bulletViewRoot = new GameObject("NetBullets").transform;
+                var go = new GameObject("NetBullet");
+                go.transform.SetParent(bulletViewRoot, false);
+                go.transform.position = pos;
+                view = go.AddComponent<NetBulletView>();
+                view.Visual = Bullet.CreateVisual(go, radius, color);
+            }
+            else
+            {
+                view.transform.position = pos;
+                if (view.Visual != null) Bullet.UpdateVisual(view.Visual, view.gameObject, radius, color);
+                view.gameObject.SetActive(true);
+                var trail = view.GetComponent<TrailRenderer>();
+                if (trail != null) trail.Clear();
+            }
+            view.Radius = radius;
+            view.Tint = color;
+            return view;
+        }
+
+        void RecycleBulletView(NetBulletView view)
+        {
+            if (view == null) return;
+            if (bulletViewPool.Count >= 512) { Destroy(view.gameObject); return; }
+            view.gameObject.SetActive(false);
+            bulletViewPool.Push(view);
         }
 
         void ApplyFx(NetReader m)
@@ -1112,7 +1238,8 @@ namespace Spheres.Net
                         if (m.Bool())
                         {
                             var at = m.Vec3();
-                            var me = Gm.Players.FirstOrDefault(p => p.Predicted);
+                            Player me = null;
+                            foreach (var p in Gm.Players) if (p.Predicted) { me = p; break; }
                             bool own = me != null && (id == "jump" || id == "bounce") && (me.transform.position - at).sqrMagnitude < 4f;
                             if (!own) Sfx.PlayAt(id, at, vol);
                         }
@@ -1189,7 +1316,7 @@ namespace Spheres.Net
 
         public void ClearBulletViews()
         {
-            foreach (var v in bulletViews.Values) if (v != null) Destroy(v.gameObject);
+            foreach (var v in bulletViews.Values) RecycleBulletView(v);
             bulletViews.Clear();
         }
 
@@ -1203,9 +1330,9 @@ namespace Spheres.Net
                 host.Send(new NetWriter(Msg.Ping).Float(Time.unscaledTime).ToArray());
             }
             if (!Gm.NetClientMode) return;
-            var local = Gm.Players.FirstOrDefault(p => p.Input is HumanInput);
-            if (local == null) return;
-            var hi = (HumanInput)local.Input;
+            HumanInput hi = null;
+            foreach (var p in Gm.Players) if (p.Input is HumanInput h) { hi = h; break; }
+            if (hi == null) return;
             bool blocked = Gm.Paused;
             if (!blocked)
             {
@@ -1218,7 +1345,7 @@ namespace Spheres.Net
             inputTimer = 1f / 60f;
             int buttons = pendingButtons | (!blocked && hi.FireHeld ? NetworkInput.FireBit : 0);
             pendingButtons = 0;
-            host.Send(new NetWriter(Msg.Input).Vec3(blocked ? Vector3.zero : hi.Move).Vec3(hi.AimPoint).Byte(buttons).Float(Rtt).ToArray());
+            host.Send(inputWriter.Reset(Msg.Input).Vec3(blocked ? Vector3.zero : hi.Move).Vec3(hi.AimPoint).Byte(buttons).Float(Rtt).ToArray());
         }
 
         // ================================================================== loop

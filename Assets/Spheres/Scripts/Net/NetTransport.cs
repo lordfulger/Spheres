@@ -26,6 +26,8 @@ namespace Spheres.Net
     public class NetConnection : INetLink
     {
         public const int MaxMessage = 4 * 1024 * 1024;
+        /// <summary>Largest message accepted from this peer. The host lowers it for clients, whose messages are tiny.</summary>
+        public int MaxIncomingMessage = MaxMessage;
 
         public int Id { get; set; }
         public string Name = "";
@@ -35,10 +37,11 @@ namespace Spheres.Net
         public string EndPoint { get; private set; } = "";
         public string CloseReason { get; private set; }
 
-        readonly byte[] readBuffer = new byte[64 * 1024];
-        byte[] incoming = new byte[64 * 1024];
+        // Shared scratch buffer: connections are only polled from the main thread.
+        static readonly byte[] readBuffer = new byte[64 * 1024];
+        byte[] incoming = new byte[16 * 1024];
         int incomingCount;
-        byte[] outgoing = new byte[64 * 1024];
+        byte[] outgoing = new byte[16 * 1024];
         int outgoingCount;
 
         public const int MaxOutgoing = 8 * 1024 * 1024;
@@ -118,7 +121,7 @@ namespace Spheres.Net
             while (incomingCount - pos >= 4)
             {
                 int len = incoming[pos] | (incoming[pos + 1] << 8) | (incoming[pos + 2] << 16) | (incoming[pos + 3] << 24);
-                if (len < 0 || len > MaxMessage) { Close("bad message length"); return; }
+                if (len < 0 || len > MaxIncomingMessage) { Close("bad message length"); return; }
                 if (incomingCount - pos - 4 < len) break;
                 var msg = new byte[len];
                 Buffer.BlockCopy(incoming, pos + 4, msg, 0, len);
@@ -148,6 +151,11 @@ namespace Spheres.Net
         Socket listener;
         int nextId = 1;
         public readonly List<NetConnection> Connections = new List<NetConnection>();
+        readonly List<NetConnection> accepted = new List<NetConnection>();
+        /// <summary>Open sockets beyond this are refused (protects the host from connection floods).</summary>
+        public int MaxConnections = 32;
+        /// <summary>Largest message accepted from a client.</summary>
+        public int MaxClientMessage = 64 * 1024;
         public int Port { get; private set; }
         public bool Running => listener != null;
 
@@ -162,10 +170,13 @@ namespace Spheres.Net
             Port = ((IPEndPoint)listener.LocalEndPoint).Port;
         }
 
-        /// <summary>Accept new connections. Returns the newly accepted ones.</summary>
+        /// <summary>Accept new connections. Returns the newly accepted ones (the list is reused by the next call).</summary>
         public List<NetConnection> Accept()
         {
-            var accepted = new List<NetConnection>();
+            accepted.Clear();
+            // Forget closed connections (their buffers would otherwise pile up over a long hosting session).
+            for (int i = Connections.Count - 1; i >= 0; i--)
+                if (!Connections[i].Connected) Connections.RemoveAt(i);
             if (listener == null) return accepted;
             while (true)
             {
@@ -176,7 +187,15 @@ namespace Spheres.Net
                     s = listener.Accept();
                 }
                 catch (SocketException) { break; }
-                var c = new NetConnection(s) { Id = nextId++ };
+                catch (ObjectDisposedException) { break; }
+                if (Connections.Count >= MaxConnections)
+                {
+                    try { s.Close(); } catch { }
+                    continue;
+                }
+                NetConnection c;
+                try { c = new NetConnection(s) { Id = nextId++, MaxIncomingMessage = MaxClientMessage }; }
+                catch (Exception) { try { s.Close(); } catch { } continue; }
                 Connections.Add(c);
                 accepted.Add(c);
             }
