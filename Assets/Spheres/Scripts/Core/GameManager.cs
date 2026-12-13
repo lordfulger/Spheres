@@ -54,7 +54,15 @@ namespace Spheres
         /// <summary>Fights needed to win a round (only Elimination and Card Rush split rounds into fights).</summary>
         public int PointsToWin => Mode == GameMode.Elimination || Mode == GameMode.CardRush ? Mathf.Clamp(Settings.pointsToWinRound, 1, 9) : 1;
         /// <summary>The round being played (1-based), counting rounds won so far.</summary>
-        public int RoundDisplay => TeamScores.Sum() + 1;
+        public int RoundDisplay
+        {
+            get
+            {
+                int sum = 1;
+                for (int i = 0; i < TeamScores.Length; i++) sum += TeamScores[i];
+                return sum;
+            }
+        }
         public readonly List<PickState> Picks = new List<PickState>();
         public int RoundNumber { get; private set; }
         public int LastRoundWinner { get; private set; } = -1;
