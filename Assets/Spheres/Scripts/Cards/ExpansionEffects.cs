@@ -63,6 +63,9 @@ namespace Spheres
             return best;
         }
 
+        /// <summary>Summons (sentries, mines) only act during a fight, not in round-end, card picks or results.</summary>
+        internal static bool Fighting => GameManager.Instance == null || GameManager.Instance.State == GameState.Fighting;
+
         internal static Transform SummonParent => GameManager.ActiveMap != null ? GameManager.ActiveMap.transform : null;
     }
 
@@ -355,7 +358,7 @@ namespace Spheres
                 Destroy(gameObject);
                 return;
             }
-            if (!Owner.IsAlive) return; // turrets go quiet while their owner is dead
+            if (!Owner.IsAlive || !ExpansionEffects.Fighting) return; // quiet while the owner is dead or between fights
             cooldown -= dt;
             if (cooldown > 0f) return;
             Vector3 muzzle = transform.position + Vector3.up * 0.8f;
@@ -419,6 +422,7 @@ namespace Spheres
             Life -= dt;
             arm -= dt;
             if (Life <= 0f || Owner == null) { Destroy(gameObject); return; }
+            if (!ExpansionEffects.Fighting) return; // mines are inert between fights
             if (arm > 0f) return;
             foreach (var p in Player.All)
             {
